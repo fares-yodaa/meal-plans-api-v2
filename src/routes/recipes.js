@@ -117,10 +117,11 @@ router.get('/', async (req, res) => {
   }
 
   const result = await pool.query(
-    `SELECT r.*, sr.recipe_id IS NOT NULL AS is_saved, COALESCE(a.allergens, '{}') AS allergens, COALESCE(a.ingredient_count, 0) AS ingredient_count
+    `SELECT r.*, sr.recipe_id IS NOT NULL AS is_saved, COALESCE(a.allergens, '{}') AS allergens, COALESCE(a.ingredient_count, 0) AS ingredient_count,
+            COALESCE(a.is_vegetarian, FALSE) AS is_vegetarian
      FROM recipes r
      LEFT JOIN (
-       SELECT ri.recipe_id, COUNT(DISTINCT i.id)::int AS ingredient_count,
+       SELECT ri.recipe_id, COUNT(DISTINCT i.id)::int AS ingredient_count, BOOL_AND(i.animal NOT IN ('meat', 'fish')) AS is_vegetarian,
               ARRAY_AGG(DISTINCT allergen ORDER BY allergen) FILTER (WHERE allergen IS NOT NULL) AS allergens
        FROM recipe_ingredients ri
        JOIN ingredients i ON i.id = ri.ingredient_id
@@ -157,7 +158,15 @@ router.get('/:id', checkId, async (req, res) => {
      ORDER BY i.category, i.name`,
     [result.rows[0].id]
   );
-  res.json({ recipe: { ...result.rows[0], ingredients: ingredients.rows } });
+  const nutrition = await pool.query(
+    `SELECT ROUND(SUM(i.kcal * ri.quantity) / $2)::int AS kcal, ROUND(SUM(i.protein_g * ri.quantity) / $2)::int AS protein,
+            ROUND(SUM(i.carbs_g * ri.quantity) / $2)::int AS carbs
+     FROM recipe_ingredients ri
+     JOIN ingredients i ON i.id = ri.ingredient_id
+     WHERE ri.recipe_id = $1`,
+    [result.rows[0].id, result.rows[0].servings]
+  );
+  res.json({ recipe: { ...result.rows[0], ingredients: ingredients.rows, nutrition: ingredients.rows.length > 0 ? nutrition.rows[0] : null } });
 });
 
 // Recipes from an admin are published at once. A supermarket suggests one, and an admin approves it first.
