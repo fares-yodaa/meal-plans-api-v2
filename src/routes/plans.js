@@ -1,11 +1,15 @@
 const express = require('express');
 const pool = require('../db');
-const { requireAuth } = require('../middleware/auth');
+const { requireAuth, requireRole } = require('../middleware/auth');
+const { checkIds, isText } = require('../validation');
+const { readAnswers } = require('../answers');
+const planService = require('../services/planService');
+const { streamPlanPdf } = require('../services/pdf');
 
 const router = express.Router();
 const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
-router.use(requireAuth);
+router.use(requireAuth, requireRole('shopper'));
 
 function validId(value) {
   return Number.isInteger(value) && value >= 1 && value <= 2147483647;
@@ -68,6 +72,20 @@ async function checkPlan(req, res, next) {
   next();
 }
 
+function onlyGenerated(req, res, next) {
+  if (req.plan.source === 'manual') {
+    return res.status(400).json({ message: 'This is only available for generated plans.' });
+  }
+  next();
+}
+
+function onlyManual(req, res, next) {
+  if (req.plan.source !== 'manual') {
+    return res.status(400).json({ message: 'Meals in a generated plan can be swapped, but not added or removed.' });
+  }
+  next();
+}
+
 async function changePlan(req, res, action) {
   const client = await pool.connect();
   try {
@@ -93,12 +111,14 @@ async function changePlan(req, res, action) {
 
 router.get('/', async (req, res) => {
   const result = await pool.query(
-    `SELECT mp.*, COALESCE(SUM(r.cost_per_serving * mp.people), 0) AS total_cost
+    `SELECT mp.id, mp.user_id, mp.name, mp.budget, mp.people, mp.source, mp.created_at, s.name AS supermarket_name,
+            COALESCE(mp.shopping_total, SUM(r.cost_per_serving * mp.people), 0) AS total_cost
      FROM meal_plans mp
+     LEFT JOIN supermarkets s ON s.id = mp.supermarket_id
      LEFT JOIN plan_meals pm ON pm.plan_id = mp.id
      LEFT JOIN recipes r ON r.id = pm.recipe_id
      WHERE mp.user_id = $1
-     GROUP BY mp.id
+     GROUP BY mp.id, s.name
      ORDER BY mp.id DESC`,
     [req.user.id]
   );
@@ -119,8 +139,30 @@ router.post('/', async (req, res) => {
   res.status(201).json({ plan: result.rows[0] });
 });
 
+router.post('/generate', async (req, res) => {
+  const body = req.body || {};
+  const { error, answers } = readAnswers(body);
+  if (error) {
+    return res.status(400).json({ message: error });
+  }
+  if (body.name !== undefined && !isText(body.name, 1, 200)) {
+    return res.status(400).json({ message: 'Plan name must be between 1 and 200 characters.' });
+  }
+
+  const plan = await planService.createPlan(req.user.id, answers, { name: body.name?.trim() });
+  await pool.query(
+    `INSERT INTO shopper_preferences (user_id, answers) VALUES ($1, $2)
+     ON CONFLICT (user_id) DO UPDATE SET answers = $2, updated_at = CURRENT_TIMESTAMP`,
+    [req.user.id, answers]
+  );
+  res.status(201).json(await planService.planDetails(plan));
+});
+
 router.get('/:id', checkPlan, async (req, res) => {
   const plan = req.plan;
+  if (plan.source !== 'manual') {
+    return res.json(await planService.planDetails(plan));
+  }
   const result = await pool.query(
     `SELECT pm.id, pm.plan_id, pm.recipe_id, pm.day_of_week,
             r.title, r.category, r.image_url, r.cost_per_serving
@@ -146,6 +188,10 @@ router.put('/:id', checkPlan, async (req, res) => {
       return { status: 400, body: { message: error } };
     }
 
+    if (plan.source !== 'manual' && people !== plan.people) {
+      return { status: 400, body: { message: 'Make a new plan to change the number of people.' } };
+    }
+
     const totalResult = await client.query(
       `SELECT COALESCE(SUM(r.cost_per_serving * $2), 0) AS total_cost
        FROM plan_meals pm
@@ -153,7 +199,7 @@ router.put('/:id', checkPlan, async (req, res) => {
        WHERE pm.plan_id = $1`,
       [plan.id, people]
     );
-    const total = Number(totalResult.rows[0].total_cost);
+    const total = plan.shopping_total ?? Number(totalResult.rows[0].total_cost);
 
     if (cents(total) > cents(budget)) {
       return {
@@ -181,7 +227,7 @@ router.delete('/:id', checkPlan, async (req, res) => {
   res.json({ deleted: true });
 });
 
-router.post('/:id/meals', checkPlan, async (req, res) => {
+router.post('/:id/meals', checkPlan, onlyManual, async (req, res) => {
   const { recipe_id, day_of_week } = req.body || {};
 
   if (!validId(recipe_id)) {
@@ -216,7 +262,7 @@ router.post('/:id/meals', checkPlan, async (req, res) => {
   });
 });
 
-router.delete('/:id/meals/:mealId', checkPlan, async (req, res) => {
+router.delete('/:id/meals/:mealId', checkPlan, onlyManual, async (req, res) => {
   const mealId = Number(req.params.mealId);
   if (!/^[0-9]+$/.test(req.params.mealId) || !validId(mealId)) {
     return res.status(400).json({ message: 'Invalid meal ID.' });
@@ -234,6 +280,61 @@ router.delete('/:id/meals/:mealId', checkPlan, async (req, res) => {
     const total = await getTotal(client, plan.id);
     return { status: 200, body: { deleted: true, ...summary(plan, total) } };
   });
+});
+
+router.get('/:id/meals/:mealId/options', checkPlan, onlyGenerated, checkIds('mealId'), async (req, res) => {
+  res.json({ options: await planService.getSwapOptions(req.plan, Number(req.params.mealId)) });
+});
+
+router.put('/:id/meals/:mealId', checkPlan, onlyGenerated, checkIds('mealId'), async (req, res) => {
+  const { recipe_id } = req.body || {};
+  if (!validId(recipe_id)) {
+    return res.status(400).json({ message: 'Please choose a valid recipe.' });
+  }
+  const plan = await planService.swapMeal(req.plan, Number(req.params.mealId), recipe_id);
+  res.json(await planService.planDetails(plan));
+});
+
+router.patch('/:id/items/:itemId', checkPlan, onlyGenerated, checkIds('itemId'), async (req, res) => {
+  const { checked } = req.body || {};
+  if (typeof checked !== 'boolean') {
+    return res.status(400).json({ message: 'Checked must be true or false.' });
+  }
+  const result = await pool.query(
+    'UPDATE shopping_items SET checked = $1 WHERE id = $2 AND plan_id = $3 RETURNING id, checked',
+    [checked, Number(req.params.itemId), req.plan.id]
+  );
+  if (result.rows.length === 0) {
+    return res.status(404).json({ message: 'Shopping item not found.' });
+  }
+  res.json({ item: result.rows[0] });
+});
+
+router.get('/:id/compare', checkPlan, onlyGenerated, async (req, res) => {
+  res.json({ supermarkets: await planService.compareStores(req.plan) });
+});
+
+router.put('/:id/supermarket', checkPlan, onlyGenerated, async (req, res) => {
+  const { supermarket_id } = req.body || {};
+  if (!validId(supermarket_id)) {
+    return res.status(400).json({ message: 'Please choose a supermarket.' });
+  }
+  const plan = await planService.moveToStore(req.plan, supermarket_id);
+  res.json(await planService.planDetails(plan));
+});
+
+router.post('/:id/regenerate', checkPlan, onlyGenerated, async (req, res) => {
+  const plan = await planService.regeneratePlan(req.plan);
+  res.status(201).json(await planService.planDetails(plan));
+});
+
+router.post('/:id/use-kitchen', checkPlan, onlyGenerated, async (req, res) => {
+  const plan = await planService.takeKitchenFood(req.plan);
+  res.json(await planService.planDetails(plan));
+});
+
+router.get('/:id/pdf', checkPlan, onlyGenerated, async (req, res) => {
+  streamPlanPdf(await planService.planDetails(req.plan), days, res);
 });
 
 module.exports = router;
