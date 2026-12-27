@@ -1,0 +1,16 @@
+INSERT INTO recipes (title, description, category, image_url, cost_per_serving) VALUES
+('Mansaf', 'Rice and lamb served with jameed sauce and almonds.', 'Main', 'https://upload.wikimedia.org/wikipedia/commons/8/86/Mansaf%2C_the_traditional_dish_of_Jordan.jpg', 4.50),
+('Maqluba', 'Layered rice with chicken, fried eggplant and cauliflower.', 'Main', 'https://upload.wikimedia.org/wikipedia/commons/thumb/2/2d/Makluba.JPG/960px-Makluba.JPG', 3.20),
+('Mujadara', 'Lentils and rice topped with fried onions.', 'Main', 'https://upload.wikimedia.org/wikipedia/commons/thumb/c/c9/Mujaddara.jpg/960px-Mujaddara.jpg', 1.80),
+('Falafel Plate', 'Crispy chickpea falafel served with pita, pickles and tahini.', 'Main', 'https://www.themealdb.com/images/media/meals/u5e9qq1763795441.jpg', 1.50),
+('Hummus and Pita', 'Mashed chickpeas with tahini and olive oil, served with pita.', 'Breakfast', 'https://upload.wikimedia.org/wikipedia/commons/thumb/b/bf/Lebanese_style_hummus.jpg/960px-Lebanese_style_hummus.jpg', 1.50),
+('Chicken Shawarma Wrap', 'Spiced chicken wrapped in bread with garlic sauce and pickles.', 'Main', 'https://www.themealdb.com/images/media/meals/hcg6l91763596970.jpg', 2.80),
+('Lentil Soup', 'A simple soup with red lentils, cumin and lemon.', 'Soup', 'https://upload.wikimedia.org/wikipedia/commons/6/61/EgFoodLentilSoup.jpg', 1.20),
+('Fattoush Salad', 'Fresh vegetables and toasted pita with sumac and lemon dressing.', 'Salad', 'https://upload.wikimedia.org/wikipedia/commons/9/93/Fattoush_mixed-salad.jpg', 1.40),
+('Shish Tawook', 'Marinated grilled chicken skewers served with rice.', 'Main', 'https://upload.wikimedia.org/wikipedia/commons/thumb/4/40/Tavuk_%C5%9Ei%C5%9F.jpg/960px-Tavuk_%C5%9Ei%C5%9F.jpg', 3.50),
+('Kofta Bil Tahini', 'Baked minced beef kofta with potatoes and tahini sauce.', 'Main', 'https://upload.wikimedia.org/wikipedia/commons/7/7e/EgFoodKofta.jpg', 3.80),
+('Musakhan', 'Roasted chicken with sumac onions on flatbread.', 'Main', 'https://upload.wikimedia.org/wikipedia/commons/thumb/c/cb/Mushakhan_Dish.jpg/960px-Mushakhan_Dish.jpg', 3.60),
+('Shakshuka', 'Eggs poached in a tomato and pepper sauce.', 'Breakfast', 'https://www.themealdb.com/images/media/meals/g373701551450225.jpg', 1.30),
+('Pasta Marinara', 'Pasta tossed in a tomato, garlic and basil sauce.', 'Main', 'https://upload.wikimedia.org/wikipedia/commons/thumb/3/33/Spaghettata.JPG/960px-Spaghettata.JPG', 1.60),
+('Grilled Chicken and Rice', 'Grilled chicken breast served with rice and vegetables.', 'Main', 'https://upload.wikimedia.org/wikipedia/commons/thumb/4/47/Liat_Portal_for_Foodie_Disorder_-_Grilled_chicken_with_rice_and_vegetables.jpg/960px-Liat_Portal_for_Foodie_Disorder_-_Grilled_chicken_with_rice_and_vegetables.jpg', 3.00),
+('Vegetable Stir Fry', 'Seasonal vegetables stir-fried with soy sauce and garlic.', 'Main', 'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ae/Stir_fried_mixed_vegetables.jpg/960px-Stir_fried_mixed_vegetables.jpg', 1.70);

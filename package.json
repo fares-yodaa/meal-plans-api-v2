@@ -1,18 +1,24 @@
 {
-  "name": "meal-plans-api-speical-topics",
-  "version": "1.0.0",
+  "name": "meal-plans-api-v2",
+  "version": "2.0.0",
   "private": true,
   "main": "src/app.js",
   "scripts": {
     "start": "node src/server.js",
-    "dev": "node --watch src/server.js"
+    "dev": "node --watch src/server.js",
+    "test": "node --test --test-concurrency=1 tests/*.test.js",
+    "db:build": "node scripts/build-schema.js"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
     "bcryptjs": "^3.0.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^5.1.0",
+    "express-rate-limit": "^8.7.6",
+    "helmet": "^9.0.0",
     "jsonwebtoken": "^9.0.3",
+    "pdfkit": "^0.21.0",
     "pg": "^8.16.3"
   }
 }
