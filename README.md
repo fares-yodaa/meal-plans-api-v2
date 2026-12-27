@@ -4,6 +4,11 @@ Express and PostgreSQL REST API for EatEase, a meal planning and budget app. Ver
 
 Product prices and stock are sample data. They are not real prices from the supermarkets named in the app.
 
+## Live Demo
+
+- Website: https://meal-plans-web-v2.vercel.app
+- API: https://meal-plans-api-v2.vercel.app
+
 ## What is new in version 2
 
 - A supermarket role, with products, prices, pack sizes and stock
@@ -32,7 +37,7 @@ Everything from version 1 still works, including plans where the shopper chooses
    ```bash
    npm install
    ```
-2. Create a new PostgreSQL database and load `schema.sql`. Use an empty database, because the file drops and recreates its tables:
+2. Create a new PostgreSQL database and load `schema.sql`. Use an empty database, because the file creates every table and adds the demo data:
    ```bash
    createdb meal_plans_v2
    psql meal_plans_v2 -f schema.sql
@@ -52,6 +57,8 @@ Everything from version 1 still works, including plans where the shopper chooses
 | `AI_API_KEY` | DeepSeek key. Leave it empty to use only the EatEase planner |
 | `AI_BASE_URL`, `AI_MODEL` | AI provider address and model |
 | `AI_PLANS_PER_USER`, `AI_PLANS_PER_DAY` | Daily limits, for one shopper and for the whole app |
+
+On Vercel, also set `NODE_OPTIONS` to `--experimental-require-module`, because the PDF library needs it there.
 
 The key is only read by this server. Never put it in the website, in Git or in a ZIP file.
 
