@@ -1,7 +1,7 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const rateLimit = require('express-rate-limit').default;
+const { rateLimit } = require('express-rate-limit');
 const pool = require('../db');
 const { isText } = require('../validation');
 const { requireAuth } = require('../middleware/auth');

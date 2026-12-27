@@ -13,6 +13,8 @@ const answers = (changes = {}) => ({
   max_prep_minutes: 90, leftovers: true, use_kitchen: false, use_ai: false, supermarket_id: storeId, ...changes
 });
 const generate = (changes, token = shopper) => request('POST', '/api/plans/generate', { token, body: answers(changes) });
+// Plans aim close to the budget, so tests that change a plan raise its budget first.
+const raiseBudget = (plan) => request('PUT', '/api/plans/' + plan.id, { token: shopper, body: { budget: 500 } });
 const register = async (email) => (await request('POST', '/api/auth/register', { body: { name: 'New Shopper', email, password: 'secret1' } })).body;
 
 before(async () => {
@@ -99,6 +101,7 @@ test('rejects bad answers', async () => {
 
 test('swaps a meal and keeps the total right', async () => {
   const { body } = await generate({ leftovers: false });
+  await raiseBudget(body.plan);
   const meal = body.meals[0];
   const url = `/api/plans/${body.plan.id}/meals/${meal.id}`;
   const { options } = (await request('GET', url + '/options', { token: shopper })).body;
@@ -110,7 +113,9 @@ test('swaps a meal and keeps the total right', async () => {
 });
 
 test('compares supermarkets and moves the plan to another one', async () => {
-  const { body } = await generate({ budget: 100, days: 3 });
+  await pool.query('UPDATE products SET stock = 100');
+  const { body } = await generate({ days: 3, diet: 'vegetarian' });
+  await raiseBudget(body.plan);
   const url = '/api/plans/' + body.plan.id;
   const { supermarkets } = (await request('GET', url + '/compare', { token: shopper })).body;
   assert.equal(supermarkets.length, 4);
@@ -119,6 +124,13 @@ test('compares supermarkets and moves the plan to another one', async () => {
   const moved = await request('PUT', url + '/supermarket', { token: shopper, body: { supermarket_id: other.id } });
   assert.equal(moved.body.total_cost, other.total);
   assert.equal(moved.body.supermarket.id, other.id);
+});
+
+test('refuses a budget below the cost of the plan', async () => {
+  const { body } = await generate();
+  const lowered = await request('PUT', '/api/plans/' + body.plan.id, { token: shopper, body: { budget: 5 } });
+  assert.equal(lowered.status, 400);
+  assert.match(lowered.body.error, /exceeds your budget/);
 });
 
 test('ticks shopping items, makes a PDF and makes a fresh copy', async () => {

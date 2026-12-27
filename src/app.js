@@ -12,6 +12,7 @@ const myStoreRoutes = require('./routes/myStore');
 const kitchenRoutes = require('./routes/kitchen');
 const preferenceRoutes = require('./routes/preferences');
 const spendingRoutes = require('./routes/spending');
+const aiRoutes = require('./routes/ai');
 
 const app = express();
 app.set('trust proxy', 1);
@@ -41,6 +42,7 @@ app.use('/api/my-store', myStoreRoutes);
 app.use('/api/kitchen', kitchenRoutes);
 app.use('/api/preferences', preferenceRoutes);
 app.use('/api/spending', spendingRoutes);
+app.use('/api/ai', aiRoutes);
 
 app.use((req, res) => {
   res.status(404).json({ message: 'This address does not exist.' });
