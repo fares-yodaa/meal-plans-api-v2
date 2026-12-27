@@ -62,7 +62,7 @@ function streamPlanPdf({ plan, supermarket, meals, shopping_items: items, total_
       ensureSpace(doc, HEADING_HEIGHT + dayMeals.length * ROW_HEIGHT);
       doc.moveDown(0.3).font('Helvetica-Bold').fontSize(11).fillColor(GREEN).text(day, MARGIN);
       for (const meal of dayMeals) {
-        doc.font('Helvetica').fontSize(11).fillColor(TEXT).text(`${meal.slot}: ${meal.title}${meal.is_leftover ? ' (leftovers)' : ''}`, MARGIN + 18);
+        doc.font('Helvetica').fontSize(11).fillColor(TEXT).text(`${meal.slot[0].toUpperCase() + meal.slot.slice(1)}: ${meal.title}${meal.is_leftover ? ' (leftovers)' : ''}`, MARGIN + 18);
       }
     }
   }
