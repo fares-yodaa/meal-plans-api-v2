@@ -302,7 +302,11 @@ async function priceAtStore(storeId, plan, { meals, settings }) {
       throw error;
     }
     const missing = missingIngredients({ meals, ...catalogue, ...settings });
-    return { reason: missing.length ? 'Not enough in stock: ' + missing.join(', ') : error.message };
+    if (missing.length === 0) {
+      return { reason: error.message };
+    }
+    const others = missing.length > 3 ? ` and ${missing.length - 3} more` : '';
+    return { reason: 'Not enough in stock: ' + missing.slice(0, 3).join(', ') + others };
   }
 }
 

@@ -1,58 +1,81 @@
-# EatEase v1 - Requirements
+# EatEase version 2 - Requirements
 
 Figma: https://www.figma.com/design/vZJE0jOBbf1SnwFs6dVNwh/EatEase
 
-Design: the app is called EatEase. The new design uses one accent colour, green #15803D, and the Inter font.
+Version 2 is built on version 1 and keeps its design: one accent colour, green #15803D, the Inter font and the same cards, buttons and forms.
 
-Instructor approval date: [to be added]
+## User Requirements
 
-## User Requirements (P3)
+### Kept from version 1
 
-1. A visitor can see the Home page (/), which explains what the app does, shows three steps (set a budget, pick meals, stay within it) and three recipes, and has Get started and Sign in buttons. A visitor who is already signed in is sent to the dashboard.
-2. A visitor can register for an account with a name, email and password. Every new account is a shopper account.
-3. A user can sign in, sign out and edit their name using a small form opened from the header.
-4. A shopper can browse recipes and search for recipes, and can see each recipe's cost per serving in JOD.
-5. A shopper can create a meal plan with a name, a budget in JOD and a number of people, view their plans, and rename or delete a plan.
-6. A shopper can add recipes to a plan by day and remove them. The plan shows the total cost, calculated as the sum of each meal's cost per serving multiplied by the number of people, compared with the budget.
-7. A shopper cannot add a recipe that takes the plan over budget and sees a clear message explaining why. A shopper can only open and change their own plans.
-8. An admin can add, edit and delete recipes using one form for adding and editing. An admin cannot delete a recipe that is used in a meal plan.
-9. An admin can search TheMealDB and use a search result to fill in the recipe form, then enter the cost per serving.
-10. An admin can view the list of users and delete users.
-11. After signing in, a user lands on the Dashboard (/dashboard). A shopper sees a greeting, a New plan button, the latest plan with a bar showing cost against budget, and their other plans or a friendly message if there are none. An admin sees the number of users and recipes, with links to manage them.
+1. A visitor can see the Home page, register, sign in and sign out, and a user can edit their name.
+2. A shopper can browse and search recipes and see the cost per serving in JOD.
+3. A shopper can create a plan and choose the meals for each day. The app refuses a meal that takes the plan over budget.
+4. An admin can add, edit and delete recipes, fill the form from TheMealDB, and manage users.
+
+### New in version 2
+
+5. A shopper can answer three short pages of questions: household (people, days, meals, cooking time), food (diet, allergies, cuisines, disliked foods), and budget and supermarket. The answers are remembered for next time.
+6. The app generates a plan within the budget, using only recipes that fit the answers and products the chosen supermarket has in stock. If the budget is too low, it says the lowest budget that works.
+7. A shopper can let AI choose the meals. If AI is not set up, is over its daily limit or gives a wrong answer, the EatEase planner makes the plan instead.
+8. A shopper can swap one meal for another and see the change in price first.
+9. A shopper gets a shopping list in whole packs, can tick what they bought, and can download the plan as a PDF.
+10. A shopper can compare the cost of the same meals in each supermarket and move the plan.
+11. A shopper can list food they already have in My Kitchen, and new plans buy only what is missing.
+12. A shopper can see planned cost against budget by week, category and supermarket.
+13. A supermarket can register, wait for approval, and manage its products, prices and stock.
+14. An admin can approve or suspend supermarkets, and give recipes ingredients, cooking time and steps.
+15. Anyone signed in can open a recipe to see its ingredients, steps and allergens.
 
 ## System Requirements
 
-- Use plain JavaScript, plain CSS and plain SQL, with no comments in the code.
-- Build the frontend with React and Vite, and the backend with Express and PostgreSQL.
-- Store data in four tables: users, recipes, meal_plans and plan_meals.
-- Hash passwords with bcrypt and authenticate users with a JWT. Check authentication and roles on the server, protect frontend routes, and hide admin controls from shoppers.
-- Validate input in both the form and the API. Return 400 for invalid input, 401 for unauthenticated requests, 403 for forbidden requests, 404 for missing records, and 409 when deleting a recipe used in a plan.
-- Call TheMealDB API from the Express backend and show a clear message if it does not respond.
-- Use responsive design for phone, tablet and desktop screens, following the Figma wireframes.
-- Show loading, empty and error states.
-- Deploy the frontend and backend to Vercel with a PostgreSQL database, keeping secrets in environment variables.
+- React and Vite frontend, Express backend, PostgreSQL with plain SQL, plain JavaScript and plain CSS.
+- Check sign-in, role and ownership on the server for every protected request. A shopper can only open their own plans, and a supermarket can only change its own products.
+- Validate input in the form and in the API, and return the correct status code with a clear message.
+- Hash passwords, limit failed sign-in attempts and send security headers.
+- Keep the AI key on the server. Send the AI provider no names, emails or account details, and check its answer against the database.
+- Save each plan in one database transaction, so a failed plan leaves nothing behind.
+- Work on phone, tablet and desktop, and show loading, empty and error states.
+- Test the planner, the API and the AI checks automatically.
 
-## Database Tables (P4)
+## Database Tables
 
-- **users**: Stores each account's name, email, hashed password and role so users can sign in and the app can distinguish shoppers from admins.
-- **recipes**: Stores the recipes that admins manage and shoppers browse, including the cost per serving in JOD.
-- **meal_plans**: Stores each shopper's meal plans with a name, budget and number of people.
-- **plan_meals**: Links recipes to meal plans and records the day of each meal, allowing a plan to contain many recipes and a recipe to be used in many plans.
+| Table | Stores |
+| --- | --- |
+| users | Accounts, with the role shopper, supermarket or admin |
+| supermarkets | Each supermarket, its owner and status |
+| ingredients | Ingredients with unit, allergens and an optional substitute |
+| products | A supermarket's packs, prices and stock |
+| recipes | Recipes with meal type, cuisine, cooking time, servings and steps |
+| recipe_ingredients | How much of each ingredient a recipe needs |
+| shopper_preferences | The last household answers of each shopper |
+| kitchen_items | Food each shopper already has |
+| meal_plans | Plans made by the shopper, the planner or AI |
+| plan_meals | The meals in each plan |
+| shopping_items | The shopping list of each generated plan |
+| ai_requests | AI requests, used for the daily limits |
 
 ## Relationships
 
-- users to meal_plans (1 : N): deleting a user deletes their meal plans (ON DELETE CASCADE).
-- meal_plans to plan_meals (1 : N): deleting a meal plan deletes its meals (ON DELETE CASCADE).
-- recipes to plan_meals (1 : N): a recipe used in a meal plan cannot be deleted (ON DELETE RESTRICT); the API returns 409.
+- Deleting a user deletes their plans, preferences and kitchen (ON DELETE CASCADE).
+- Deleting a plan deletes its meals and shopping list (ON DELETE CASCADE).
+- A recipe used in a plan cannot be deleted (ON DELETE RESTRICT), and the API returns 409.
+- An ingredient used by a recipe or a product cannot be deleted (ON DELETE RESTRICT).
 
 ## Screens
 
-1. Home (/)
+1. Home
 2. Sign In
-3. Register
-4. Dashboard (/dashboard)
-5. Recipes, including the Edit Name form opened from the header
-6. Recipe Form, for adding and editing a recipe
-7. My Plans
-8. One Plan
-9. Users
+3. Register, for a shopper or a supermarket
+4. Dashboard, for each role
+5. Recipes
+6. One Recipe
+7. Recipe Form (admin)
+8. My Plans
+9. New Plan questions
+10. One Plan, generated or made by the shopper
+11. My Kitchen
+12. Spending
+13. Products (supermarket)
+14. Supermarkets (admin)
+15. Users (admin)
