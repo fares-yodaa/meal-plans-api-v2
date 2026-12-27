@@ -1,10 +1,19 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const rateLimit = require('express-rate-limit').default;
 const pool = require('../db');
+const { isText } = require('../validation');
 const { requireAuth } = require('../middleware/auth');
 
 const router = express.Router();
+
+const loginLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  skipSuccessfulRequests: true,
+  message: { message: 'Too many failed attempts. Please wait 15 minutes and try again.' }
+});
 
 function validName(name) {
   return typeof name === 'string' && name.trim().length > 0 && name.trim().length <= 100;
@@ -19,7 +28,7 @@ function createToken(user) {
 }
 
 router.post('/register', async (req, res) => {
-  const { name, email, password } = req.body || {};
+  const { name, email, password, role = 'shopper', store } = req.body || {};
 
   if (!validName(name)) {
     return res.status(400).json({ message: 'Name is required and must be 100 characters or fewer.' });
@@ -30,25 +39,42 @@ router.post('/register', async (req, res) => {
   if (typeof password !== 'string' || password.length < 6) {
     return res.status(400).json({ message: 'Password must be at least 6 characters.' });
   }
+  if (!['shopper', 'supermarket'].includes(role)) {
+    return res.status(400).json({ message: 'Account type must be shopper or supermarket.' });
+  }
+  if (role === 'supermarket' && !(store && isText(store.name, 2, 80) && isText(store.branch, 2, 80) && isText(store.city, 2, 60))) {
+    return res.status(400).json({ message: 'Please enter the supermarket name, branch and city.' });
+  }
 
   const passwordHash = await bcrypt.hash(password, 10);
 
   try {
-    const result = await pool.query(
-      "INSERT INTO users (name, email, password_hash, role) VALUES ($1, $2, $3, 'shopper') RETURNING id, name, email, role",
-      [name.trim(), email.trim().toLowerCase(), passwordHash]
-    );
-    const user = result.rows[0];
+    const user = await pool.transaction(async (client) => {
+      const result = await client.query(
+        'INSERT INTO users (name, email, password_hash, role) VALUES ($1, $2, $3, $4) RETURNING id, name, email, role',
+        [name.trim(), email.trim().toLowerCase(), passwordHash, role]
+      );
+      if (role === 'supermarket') {
+        await client.query(
+          'INSERT INTO supermarkets (owner_id, name, branch, city) VALUES ($1, $2, $3, $4)',
+          [result.rows[0].id, store.name.trim(), store.branch.trim(), store.city.trim()]
+        );
+      }
+      return result.rows[0];
+    });
     res.status(201).json({ token: createToken(user), user });
   } catch (error) {
     if (error.code === '23505') {
-      return res.status(409).json({ message: 'An account with this email already exists.' });
+      const message = error.table === 'supermarkets'
+        ? 'This supermarket branch is already registered.'
+        : 'An account with this email already exists.';
+      return res.status(409).json({ message });
     }
     throw error;
   }
 });
 
-router.post('/login', async (req, res) => {
+router.post('/login', loginLimit, async (req, res) => {
   const { email, password } = req.body || {};
 
   if (!validEmail(email) || typeof password !== 'string' || password.length === 0) {
