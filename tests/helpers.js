@@ -10,7 +10,7 @@ if (!['localhost', '127.0.0.1'].includes(hostname) || !pathname.endsWith('_test'
 
 process.env.DATABASE_URL = url;
 process.env.JWT_SECRET = 'test-secret';
-process.env.ANTHROPIC_API_KEY = '';
+process.env.AI_API_KEY = '';
 
 const jwt = require('jsonwebtoken');
 const pool = require('../src/db');

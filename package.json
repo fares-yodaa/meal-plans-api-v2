@@ -7,10 +7,10 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "test": "node --test --test-concurrency=1 tests/*.test.js",
-    "db:build": "node scripts/build-schema.js"
+    "db:build": "node scripts/build-schema.js",
+    "db:demo": "node scripts/build-demo-plans.js"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.25.0",
     "bcryptjs": "^3.0.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",

@@ -1,6 +1,9 @@
 const pool = require('../db');
 const HttpError = require('../httpError');
 const { generatePlan, recalculate, swapOptions, missingIngredients, poolFor, PlanError } = require('./planner');
+const { planWithAi, AiPlanError } = require('./aiPlanner');
+const { isConfigured } = require('./aiModel');
+const { reserveRequest, finishRequest } = require('./aiLimit');
 
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const COPY_SUFFIX = ' (new)';
@@ -103,6 +106,39 @@ function defaultName() {
   return 'Week of ' + new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 }
 
+const FALLBACK_NOTES = {
+  off: 'AI plans are not set up yet, so the EatEase planner chose these meals.',
+  limit: 'The daily limit for AI plans has been reached, so the EatEase planner chose these meals.',
+  failed: 'The AI could not make this plan, so the EatEase planner chose these meals.',
+  rejected: 'The AI plan did not pass our budget and stock checks, so the EatEase planner chose these meals.'
+};
+
+// Tries the AI first. Whatever goes wrong, the plan from the normal planner is used instead.
+async function chooseMeals(userId, request, plannerPlan, useAi) {
+  const fallback = (reason) => ({ plan: plannerPlan, source: 'planner', note: FALLBACK_NOTES[reason] });
+  if (!useAi) {
+    return { plan: plannerPlan, source: 'planner', note: null };
+  }
+  if (!isConfigured()) {
+    return fallback('off');
+  }
+  const requestId = await reserveRequest(userId);
+  if (!requestId) {
+    return fallback('limit');
+  }
+
+  try {
+    const plan = await planWithAi(request);
+    await finishRequest(requestId, 'accepted');
+    return { plan, source: 'ai', note: null };
+  } catch (error) {
+    const outcome = error instanceof AiPlanError ? error.outcome : 'failed';
+    console.error('AI plan not used:', error.message);
+    await finishRequest(requestId, outcome);
+    return fallback(outcome);
+  }
+}
+
 async function createPlan(userId, answers, { name, seed } = {}) {
   const store = await activeStore(answers.supermarket_id);
   const catalogue = await loadCatalogue(store.id);
@@ -118,20 +154,21 @@ async function createPlan(userId, answers, { name, seed } = {}) {
     leftovers: answers.leftovers
   };
 
-  const plan = planning(() => generatePlan({ ...request, seed }));
-  if (plan.status === 'over_budget') {
-    throw new HttpError(422, `The cheapest plan we can build at ${store.name} costs ${plan.total.toFixed(2)} JOD. Raise your budget to at least ${plan.minimumBudget} JOD, plan fewer meals or try another supermarket.`, {
+  const plannerPlan = planning(() => generatePlan({ ...request, seed }));
+  if (plannerPlan.status === 'over_budget') {
+    throw new HttpError(422, `The cheapest plan we can build at ${store.name} costs ${plannerPlan.total.toFixed(2)} JOD. Raise your budget to at least ${plannerPlan.minimumBudget} JOD, plan fewer meals or try another supermarket.`, {
       code: 'BUDGET_TOO_LOW',
-      minimum_budget: plan.minimumBudget
+      minimum_budget: plannerPlan.minimumBudget
     });
   }
+  const { plan, source, note } = await chooseMeals(userId, request, plannerPlan, answers.use_ai);
 
   return pool.transaction(async (client) => {
     const result = await client.query(
       `INSERT INTO meal_plans (user_id, name, budget, people, source, source_note, supermarket_id, answers, substitutions, kitchen, kitchen_used, kitchen_saving, shopping_total)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING *`,
       [
-        userId, (name || defaultName()).slice(0, MAX_NAME), answers.budget, answers.people, 'planner', null, store.id, answers,
+        userId, (name || defaultName()).slice(0, MAX_NAME), answers.budget, answers.people, source, note, store.id, answers,
         JSON.stringify(plan.subsMap), JSON.stringify(kitchen), JSON.stringify(plan.fromKitchen), plan.kitchenSaves, plan.total
       ]
     );
