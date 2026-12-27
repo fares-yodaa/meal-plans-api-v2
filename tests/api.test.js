@@ -57,7 +57,7 @@ test('each role only reaches its own routes', async () => {
   const denied = [
     ['GET', '/api/users', shopper], ['GET', '/api/my-store', shopper], ['PATCH', '/api/supermarkets/1', shopper],
     ['GET', '/api/users', carrefour], ['GET', '/api/plans', carrefour], ['GET', '/api/kitchen', carrefour],
-    ['GET', '/api/plans', admin], ['GET', '/api/my-store', admin], ['POST', '/api/recipes', carrefour]
+    ['GET', '/api/plans', admin], ['GET', '/api/my-store', admin], ['POST', '/api/recipes', shopper], ['GET', '/api/admin/summary', carrefour]
   ];
   for (const [method, url, token] of denied) {
     assert.equal((await request(method, url, { token, body: method === 'GET' ? undefined : {} })).status, 403, `${method} ${url}`);
@@ -94,7 +94,7 @@ test('quotes a minimum budget that then works', async () => {
 });
 
 test('rejects bad answers', async () => {
-  for (const bad of [{ people: 0 }, { budget: 'lots' }, { days: 8 }, { diet: 'keto' }, { allergies: ['cats'] }, { supermarket_id: 9999 }]) {
+  for (const bad of [{ people: 0 }, { budget: 'lots' }, { days: 8 }, { days: 30 }, { diet: 'keto' }, { equipment: ['campfire'] }, { allergies: ['cats'] }, { supermarket_id: 9999 }]) {
     assert.equal((await generate(bad)).status, 400, JSON.stringify(bad));
   }
 });
@@ -118,9 +118,9 @@ test('compares supermarkets and moves the plan to another one', async () => {
   await raiseBudget(body.plan);
   const url = '/api/plans/' + body.plan.id;
   const { supermarkets } = (await request('GET', url + '/compare', { token: shopper })).body;
-  assert.equal(supermarkets.length, 4);
+  assert.equal(supermarkets.length, 5); // four supermarkets, and several together
   assert.equal(supermarkets.find((store) => store.is_current).total, body.total_cost);
-  const other = supermarkets.find((store) => !store.is_current && store.within_budget);
+  const other = supermarkets.find((store) => store.id && !store.is_current && store.within_budget);
   const moved = await request('PUT', url + '/supermarket', { token: shopper, body: { supermarket_id: other.id } });
   assert.equal(moved.body.total_cost, other.total);
   assert.equal(moved.body.supermarket.id, other.id);

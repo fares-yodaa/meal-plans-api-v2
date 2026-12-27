@@ -5,12 +5,13 @@ const path = require('path');
 const pool = require('../src/db');
 const { createPlan } = require('../src/services/planService');
 
-const base = { people: 4, days: 7, meals_per_day: 2, diet: 'none', allergies: ['nuts'], disliked: [], cuisines: ['Jordanian', 'Levantine'], max_prep_minutes: 90, leftovers: true, use_kitchen: false, use_ai: false };
+const base = { people: 4, days: 7, meals_per_day: 2, diet: 'none', allergies: ['nuts'], disliked: [], proteins: ['chicken'], equipment: ['stove', 'oven'], city: null, cuisines: ['Jordanian', 'Levantine'], max_prep_minutes: 90, leftovers: true, use_kitchen: false, use_ai: false };
 const plans = [
   { name: 'Family week', store: 'Carrefour', weeksAgo: 6, answers: { budget: 45 } },
   { name: 'Quick dinners', store: 'Sameh Mall', weeksAgo: 4, answers: { budget: 30, meals_per_day: 1, max_prep_minutes: 45 } },
   { name: 'Week with guests', store: 'Cozmo', weeksAgo: 2, answers: { budget: 70, people: 6 } },
   { name: 'Low budget week', store: 'Carrefour', weeksAgo: 1, answers: { budget: 35, use_kitchen: true } },
+  { name: 'Two weeks from several shops', store: null, weeksAgo: 1, answers: { budget: 95, days: 14, city: 'Amman' } },
   { name: 'This week', store: 'Carrefour', weeksAgo: 0, answers: { budget: 50, meals_per_day: 3 } }
 ];
 
@@ -25,13 +26,13 @@ const values = (rows, columns) => rows.map((row) => `(${columns.map((column) => 
 
 async function build() {
   const user = (await pool.query("SELECT id FROM users WHERE email = 'shopper@mealplan.local'")).rows[0];
-  const planColumns = ['user_id', 'name', 'budget', 'people', 'source', 'supermarket_id', 'answers', 'substitutions', 'kitchen', 'kitchen_used', 'kitchen_saving', 'shopping_total'];
-  const mealColumns = ['recipe_id', 'day_of_week', 'slot', 'servings', 'cost', 'is_leftover'];
-  const itemColumns = ['ingredient_id', 'product_id', 'product_name', 'category', 'pack_label', 'packs', 'unit_price', 'line_cost'];
+  const planColumns = ['user_id', 'name', 'budget', 'people', 'source', 'supermarket_id', 'answers', 'substitutions', 'kitchen', 'kitchen_used', 'kitchen_saving', 'shopping_total', 'several_supermarkets'];
+  const mealColumns = ['recipe_id', 'week', 'day_of_week', 'slot', 'servings', 'cost', 'is_leftover'];
+  const itemColumns = ['ingredient_id', 'product_id', 'supermarket_id', 'product_name', 'category', 'pack_label', 'packs', 'unit_price', 'line_cost'];
   const parts = [];
 
   for (const [index, { name, store, weeksAgo, answers }] of plans.entries()) {
-    const { id } = (await pool.query('SELECT id FROM supermarkets WHERE name = $1', [store])).rows[0];
+    const id = store && (await pool.query('SELECT id FROM supermarkets WHERE name = $1', [store])).rows[0].id;
     const plan = await createPlan(user.id, { ...base, ...answers, supermarket_id: id }, { name, seed: index + 1 });
     const meals = (await pool.query('SELECT * FROM plan_meals WHERE plan_id = $1 ORDER BY id', [plan.id])).rows;
     const items = (await pool.query('SELECT * FROM shopping_items WHERE plan_id = $1 ORDER BY id', [plan.id])).rows;

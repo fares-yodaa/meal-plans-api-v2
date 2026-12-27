@@ -111,3 +111,40 @@ test('prices every swap the same way as the final plan', () => {
   const meals = plan.meals.map((meal, index) => (index === 0 ? { ...meal, recipeId: best.recipeId } : meal));
   near(planner.recalculate({ meals, ...settings }).total, best.newTotal);
 });
+
+test('plans a month and prices swaps the same way as the full shopping list', () => {
+  const roomy = products.map((product) => ({ ...product, stock: product.stock && 500 }));
+  const plan = planner.generatePlan({ ...base, products: roomy, days: 28, leftovers: true, budget: 230 });
+  assert.equal(plan.meals.length, 56);
+  const again = planner.recalculate({ meals: plan.meals, recipes, ingredients, products: roomy, prefs: {}, householdSize: 4, subsMap: plan.subsMap });
+  near(again.total, plan.total);
+  assert.throws(() => planner.generatePlan({ ...base, days: 29 }), { code: 'INVALID_INPUT' });
+});
+
+test('buys each ingredient where it is cheapest when there are several supermarkets', () => {
+  const inStore = (supermarketId, offset, factor) => products.map((product) => ({ ...product, id: product.id + offset, supermarketId, price: product.price * factor(product) }));
+  const two = [...inStore(1, 0, () => 1), ...inStore(2, 100, (product) => (product.ingredientId === 8 ? 0.5 : 2))];
+  const plan = planner.generatePlan({ ...base, products: two });
+  for (const item of plan.shoppingList) {
+    assert.equal(item.supermarketId, item.ingredientId === 8 ? 2 : 1);
+  }
+});
+
+test('follows the equipment, nutrition diets and halal', () => {
+  const nutrition = { kcal: 650, protein: 30, carbs: 80 };
+  const context = (prefs) => planner.createContext({ recipes, ingredients, products, prefs });
+  const soup = { ...recipes.find((recipe) => recipe.id === 202), nutrition, equipment: ['oven', 'air_fryer'] };
+  assert.equal(planner.isRecipeEligible(soup, context({ equipment: ['stove'] })), false);
+  assert.equal(planner.isRecipeEligible(soup, context({ equipment: ['stove', 'air_fryer'] })), true);
+  assert.equal(planner.isRecipeEligible(soup, context({ equipment: [] })), true);
+  assert.equal(planner.isRecipeEligible(soup, context({ diet: 'healthy' })), true);
+  assert.equal(planner.isRecipeEligible(soup, context({ diet: 'high-protein' })), true);
+  assert.equal(planner.isRecipeEligible(soup, context({ diet: 'low-carb' })), false);
+  assert.equal(planner.ingredientAllowed({ ...ingredients[0], halal: false }, { diet: 'halal' }), false);
+});
+
+test('never buys a product that contains an extra allergen', () => {
+  const nutty = products.map((product) => (product.id === 2 ? { ...product, extraAllergens: ['nuts'] } : product));
+  const context = planner.createContext({ recipes, ingredients, products: nutty, prefs: { allergies: ['nuts'] } });
+  assert.equal(context.priceIndex.get(2).id, 13);
+});

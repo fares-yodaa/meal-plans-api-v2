@@ -1,10 +1,11 @@
 // EatEase budget planner: pure functions, no database access (unit tested in tests/planner.test.js).
 //
 // Inputs are plain objects:
-//   ingredient: { id, name, allergens: string[], animal: 'none'|'dairy'|'egg'|'meat'|'fish', substituteId, baseUnit }
-//   recipe:     { id, title, mealType: 'breakfast'|'main', cuisine, prepMinutes, servings, ingredients: [{ ingredientId, quantity }] }
-//   product:    { id, ingredientId, name, category, packLabel, packQty, price, stock }
-//   prefs:      { allergies, diet, disliked, maxPrepMinutes, cuisines }
+//   ingredient: { id, name, allergens: string[], animal: 'none'|'dairy'|'egg'|'meat'|'fish', halal, substituteId, baseUnit }
+//   recipe:     { id, title, mealType: 'breakfast'|'main', cuisine, prepMinutes, servings, equipment, proteins,
+//                 nutrition: { kcal, protein, carbs } per serving, ingredients: [{ ingredientId, quantity }] }
+//   product:    { id, supermarketId, ingredientId, name, category, packLabel, packQty, price, stock, extraAllergens }
+//   prefs:      { allergies, diet, disliked, maxPrepMinutes, cuisines, proteins, equipment }
 //   kitchen:    [{ ingredientId, quantity }] food the shopper already has, used before anything is bought
 
 class PlanError extends Error {
@@ -18,7 +19,8 @@ class PlanError extends Error {
 const SLOTS_BY_MEALS = { 1: ['dinner'], 2: ['lunch', 'dinner'], 3: ['breakfast', 'lunch', 'dinner'] };
 const poolFor = (slot) => (slot === 'breakfast' ? 'breakfast' : 'main');
 const EPSILON = 1e-9;
-const MAX_SWAP_ROUNDS = 60;
+const MAX_DAYS = 28;
+const SWAP_ROUNDS_PER_WEEK = 60;
 const roundMoney = (n) => Math.round(n * 100) / 100;
 
 // Small seeded PRNG so a plan is reproducible for the same seed (mulberry32).
@@ -57,6 +59,13 @@ function buildProductIndex(products) {
   return index;
 }
 
+// Diets that depend on the nutrition of one serving of a recipe.
+const NUTRITION_DIETS = {
+  healthy: ({ kcal }) => kcal <= 700,
+  'low-carb': ({ carbs }) => carbs <= 60,
+  'high-protein': ({ protein }) => protein >= 25
+};
+
 const BLOCKED_ANIMALS = { none: [], pescatarian: ['meat'], vegetarian: ['meat', 'fish'], vegan: ['meat', 'fish', 'dairy', 'egg'] };
 
 function ingredientAllowed(ing, prefs = {}) {
@@ -65,6 +74,7 @@ function ingredientAllowed(ing, prefs = {}) {
   if (ing.allergens.some((a) => allergies.includes(a.toLowerCase()))) return false;
   const blocked = BLOCKED_ANIMALS[prefs.diet || 'none'] || [];
   if (blocked.includes(ing.animal)) return false;
+  if (prefs.diet === 'halal' && ing.halal === false) return false;
   const disliked = (prefs.disliked || []).map((d) => d.toLowerCase().trim()).filter(Boolean);
   if (disliked.some((d) => ing.name.toLowerCase().includes(d))) return false;
   return true;
@@ -100,10 +110,19 @@ function takeFromKitchen(kitchen, needs) {
   for (const [id, qty] of needs) if (kitchen.has(id)) kitchen.set(id, Math.max(0, kitchen.get(id) - qty));
 }
 
+// Cooking time, equipment and nutrition. A recipe with several tools listed can be cooked with any one of them.
+function recipeSuits(recipe, prefs) {
+  if (prefs.maxPrepMinutes && recipe.prepMinutes > prefs.maxPrepMinutes) return false;
+  const tools = recipe.equipment || [];
+  if (prefs.equipment?.length && tools.length && !tools.some((tool) => prefs.equipment.includes(tool))) return false;
+  const nutritionFits = NUTRITION_DIETS[prefs.diet];
+  return !nutritionFits || Boolean(recipe.nutrition && nutritionFits(recipe.nutrition));
+}
+
 // A recipe is eligible if every (possibly substituted) ingredient is allowed and can be bought in stock.
 // An ingredient this store does not sell is still fine when the shopper has some at home.
 function isRecipeEligible(recipe, ctx, subs = ctx.subs) {
-  if (ctx.prefs.maxPrepMinutes && recipe.prepMinutes > ctx.prefs.maxPrepMinutes) return false;
+  if (!recipeSuits(recipe, ctx.prefs)) return false;
   return recipe.ingredients.every(({ ingredientId }) => {
     let id = effective(ingredientId, subs);
     let ing = ctx.ingredientsById.get(id);
@@ -174,6 +193,7 @@ function buildShoppingList(meals, ctx, subs = ctx.subs) {
       items.push({
         ingredientId,
         productId: product.id,
+        supermarketId: product.supermarketId ?? null,
         productName: product.name,
         category: product.category,
         packLabel: product.packLabel,
@@ -196,7 +216,14 @@ function kitchenSaving(meals, ctx, total) {
   return roundMoney(Math.max(0, buildShoppingList(meals, { ...ctx, kitchen: new Map() }).total - total));
 }
 
-function createContext({ recipes, ingredients, products, prefs = {}, kitchen = [] }) {
+// A product can contain more allergens than its ingredient, such as a sauce made on a line with nuts.
+function safeProducts(products, prefs) {
+  const allergies = prefs.allergies || [];
+  return products.filter((p) => !(p.extraAllergens || []).some((allergen) => allergies.includes(allergen)));
+}
+
+function createContext({ recipes, ingredients, products: allProducts, prefs = {}, kitchen = [] }) {
+  const products = safeProducts(allProducts, prefs);
   const ingredientsById = new Map(ingredients.map((i) => [i.id, i]));
   const recipesById = new Map(recipes.map((r) => [r.id, r]));
   return { ingredientsById, recipesById, priceIndex: buildPriceIndex(products), productIndex: buildProductIndex(products), kitchen: new Map(kitchen.map((k) => [k.ingredientId, k.quantity])), prefs, subs: new Map() };
@@ -246,6 +273,33 @@ function totalFor(meals, householdSize, ctx, subs = ctx.subs) {
   return shortages.length ? Infinity : total;
 }
 
+// What the store charges for a quantity of one ingredient, in whole packs. Infinity when it runs out.
+function ingredientPrice(id, quantity, ctx) {
+  const toBuy = quantity - Math.min(quantity, ctx.kitchen.get(id) || 0);
+  const { lines, missing } = allocatePacks(toBuy, ctx.productIndex.get(id));
+  return missing ? Infinity : lines.reduce((sum, { product, packs }) => sum + roundMoney(packs * product.price), 0);
+}
+
+// Prices many swaps of the same plan quickly: only the ingredients of the old and the new meal are priced again.
+// Gives the same totals as totalFor, which matters for plans of two weeks or a month.
+function swapPricer(meals, ctx) {
+  const needs = ingredientNeeds(meals, ctx, ctx.subs);
+  const prices = new Map([...needs].map(([id, quantity]) => [id, ingredientPrice(id, quantity, ctx)]));
+  const total = [...prices.values()].reduce((sum, price) => sum + price, 0);
+
+  return (index, recipe) => {
+    const { recipeId, servings } = meals[index];
+    const changes = new Map([...recipeNeeds(ctx.recipesById.get(recipeId), servings, ctx.subs)].map(([id, quantity]) => [id, -quantity]));
+    for (const [id, quantity] of recipeNeeds(recipe, servings, ctx.subs)) changes.set(id, (changes.get(id) || 0) + quantity);
+    let newTotal = total;
+    for (const [id, change] of changes) {
+      const quantity = (needs.get(id) || 0) + change;
+      newTotal += (quantity > EPSILON ? ingredientPrice(id, quantity, ctx) : 0) - (prices.get(id) || 0);
+    }
+    return roundMoney(newTotal);
+  };
+}
+
 const withRecipe = (meals, index, recipeId) => meals.map((m, i) => (i === index ? { ...m, recipeId } : m));
 const sameDayRecipes = (meals, index) => meals.filter((m, i) => i !== index && m.day === meals[index].day).map((m) => m.recipeId);
 
@@ -290,7 +344,7 @@ function pickMeals(slots, pools, householdSize, ctx, scoreRecipe) {
 const KITCHEN_BONUS = 1.2;
 
 // Scores recipes by closeness to the remaining budget per slot, with variety rules and a little randomness.
-function budgetScorer({ budget, slotCount, cuisines, rng }) {
+function budgetScorer({ budget, slotCount, cuisines, proteins, rng }) {
   const favourites = cuisines.map((c) => c.toLowerCase());
   const uses = new Map();
   let spent = 0;
@@ -305,6 +359,7 @@ function budgetScorer({ budget, slotCount, cuisines, rng }) {
     if (planned.some((x) => x.day >= meal.day - 2)) points += 3;
     points += (uses.get(recipe.id) || 0) * 1.5;
     if (favourites.includes((recipe.cuisine || '').toLowerCase())) points -= 0.4;
+    if (proteins.some((protein) => (recipe.proteins || []).includes(protein))) points -= 0.4;
     if (fullCost > cost) points -= KITCHEN_BONUS * (Number.isFinite(fullCost) ? 1 - cost / fullCost : 1);
     return points + rng() * 0.5;
   };
@@ -345,14 +400,17 @@ function reduceCost(meals, target, pools, householdSize, ctx) {
     total = best.total;
   }
 
-  for (let round = 0; total > target && round < MAX_SWAP_ROUNDS; round++) {
+  const priced = finalizeMeals(meals.map((m) => ({ ...m })), householdSize, ctx);
+  const maxRounds = SWAP_ROUNDS_PER_WEEK * Math.ceil((meals.at(-1).day + 1) / 7);
+  for (let round = 0; total > target && round < maxRounds; round++) {
     let best = null;
+    const priceSwap = swapPricer(meals.map((m, i) => ({ ...m, servings: priced[i].servings })), ctx);
     meals.forEach((m, index) => {
       if (m.isLeftover) return;
       const sameDay = sameDayRecipes(meals, index);
       for (const r of pools[poolFor(m.slot)]) {
         if (r.id === m.recipeId || sameDay.includes(r.id)) continue;
-        const newTotal = totalFor(withRecipe(meals, index, r.id), householdSize, ctx);
+        const newTotal = priceSwap(index, r);
         if (newTotal < total - 0.001 && (!best || newTotal < best.total)) best = { index, recipeId: r.id, total: newTotal };
       }
     });
@@ -373,7 +431,7 @@ function reduceCost(meals, target, pools, householdSize, ctx) {
  */
 function generatePlan({ recipes, ingredients, products, prefs = {}, budget, days = 7, mealsPerDay = 2, householdSize = 2, leftovers = false, kitchen = [], seed }) {
   if (!(budget > 0)) throw new PlanError('INVALID_INPUT', 'budget must be greater than 0');
-  if (!(days >= 1 && days <= 7)) throw new PlanError('INVALID_INPUT', 'days must be between 1 and 7');
+  if (!(days >= 1 && days <= MAX_DAYS)) throw new PlanError('INVALID_INPUT', `days must be between 1 and ${MAX_DAYS}`);
   if (!(householdSize >= 1 && householdSize <= 12)) throw new PlanError('INVALID_INPUT', 'householdSize must be between 1 and 12');
 
   const ctx = createContext({ recipes, ingredients, products, prefs, kitchen });
@@ -384,7 +442,7 @@ function generatePlan({ recipes, ingredients, products, prefs = {}, budget, days
     if (pools[slot].length === 0) throw new PlanError('NO_RECIPES', 'No ' + slot + ' recipes match these preferences at this supermarket. Try relaxing the diet, allergies or cooking time.');
   }
 
-  const scorer = budgetScorer({ budget, slotCount: slots.filter((s) => !s.isLeftover).length, cuisines: prefs.cuisines || [], rng: makeRng(seed) });
+  const scorer = budgetScorer({ budget, slotCount: slots.filter((s) => !s.isLeftover).length, cuisines: prefs.cuisines || [], proteins: prefs.proteins || [], rng: makeRng(seed) });
   const attempt = (scoreRecipe, target) => {
     const own = { ...ctx, subs: new Map(ctx.subs) };
     return reduceCost(pickMeals(slots, pools, householdSize, own, scoreRecipe), target, pools, householdSize, own);
@@ -478,6 +536,7 @@ function swapOptions({ meals, index, currentTotal, recipes, ingredients, product
 
 module.exports = {
   PlanError,
+  MAX_DAYS,
   SLOTS_BY_MEALS,
   makeRng,
   buildPriceIndex,

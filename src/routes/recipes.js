@@ -3,6 +3,8 @@ const pool = require('../db');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const HttpError = require('../httpError');
 const { isId, isWholeNumber } = require('../validation');
+const { isListOf, EQUIPMENT } = require('../answers');
+const { logActivity } = require('../services/activity');
 
 const router = express.Router();
 
@@ -53,6 +55,9 @@ function validateRecipe(req, res, next) {
   if (body.instructions != null && (typeof body.instructions !== 'string' || body.instructions.length > 5000)) {
     return res.status(400).json({ message: 'Steps must be 5000 characters or fewer.' });
   }
+  if (!isListOf(body.equipment ?? [], EQUIPMENT)) {
+    return res.status(400).json({ message: 'Please choose kitchen equipment from the list.' });
+  }
   if (body.ingredients !== undefined && !validIngredients(body.ingredients)) {
     return res.status(400).json({ message: 'Each ingredient needs an amount above 0 and can only be listed once.' });
   }
@@ -99,7 +104,8 @@ function recipeValues(body) {
     (body.cuisine || '').trim() || null,
     body.prep_minutes ?? 30,
     body.servings ?? 4,
-    (body.instructions || '').trim() || null
+    (body.instructions || '').trim() || null,
+    body.equipment ?? []
   ];
 }
 
@@ -111,7 +117,7 @@ router.get('/', async (req, res) => {
   }
 
   const result = await pool.query(
-    `SELECT r.*, COALESCE(a.allergens, '{}') AS allergens, COALESCE(a.ingredient_count, 0) AS ingredient_count
+    `SELECT r.*, sr.recipe_id IS NOT NULL AS is_saved, COALESCE(a.allergens, '{}') AS allergens, COALESCE(a.ingredient_count, 0) AS ingredient_count
      FROM recipes r
      LEFT JOIN (
        SELECT ri.recipe_id, COUNT(DISTINCT i.id)::int AS ingredient_count,
@@ -121,15 +127,23 @@ router.get('/', async (req, res) => {
        LEFT JOIN LATERAL UNNEST(i.allergens) AS allergen ON TRUE
        GROUP BY ri.recipe_id
      ) a ON a.recipe_id = r.id
-     WHERE r.title ILIKE $1 OR r.category ILIKE $1 OR r.description ILIKE $1
+     LEFT JOIN saved_recipes sr ON sr.recipe_id = r.id AND sr.user_id = $2
+     WHERE (r.title ILIKE $1 OR r.category ILIKE $1 OR r.description ILIKE $1)
+       AND (r.status = 'approved' OR $3 OR r.submitted_by = $2)
      ORDER BY r.id`,
-    ['%' + search.trim() + '%']
+    ['%' + search.trim() + '%', req.user.id, req.user.role === 'admin']
   );
   res.json({ recipes: result.rows });
 });
 
 router.get('/:id', checkId, async (req, res) => {
-  const result = await pool.query('SELECT * FROM recipes WHERE id = $1', [Number(req.params.id)]);
+  const result = await pool.query(
+    `SELECT r.*, sr.recipe_id IS NOT NULL AS is_saved
+     FROM recipes r
+     LEFT JOIN saved_recipes sr ON sr.recipe_id = r.id AND sr.user_id = $2
+     WHERE r.id = $1 AND (r.status = 'approved' OR $3 OR r.submitted_by = $2)`,
+    [Number(req.params.id), req.user.id, req.user.role === 'admin']
+  );
 
   if (result.rows.length === 0) {
     return res.status(404).json({ message: 'Recipe not found.' });
@@ -146,25 +160,65 @@ router.get('/:id', checkId, async (req, res) => {
   res.json({ recipe: { ...result.rows[0], ingredients: ingredients.rows } });
 });
 
-router.post('/', requireRole('admin'), validateRecipe, async (req, res) => {
+// Recipes from an admin are published at once. A supermarket suggests one, and an admin approves it first.
+router.post('/', requireRole('admin', 'supermarket'), validateRecipe, async (req, res) => {
+  const isAdmin = req.user.role === 'admin';
+  if (!isAdmin && !req.body.ingredients?.length) {
+    return res.status(400).json({ message: 'Add at least one ingredient, so the recipe can be used in plans.' });
+  }
   const recipe = await saveRecipe(async (client) => {
     const result = await client.query(
-      `INSERT INTO recipes (title, description, category, image_url, cost_per_serving, meal_type, cuisine, prep_minutes, servings, instructions)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
-      recipeValues(req.body)
+      `INSERT INTO recipes (title, description, category, image_url, cost_per_serving, meal_type, cuisine, prep_minutes, servings, instructions, equipment, source, status, submitted_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING *`,
+      [...recipeValues(req.body), isAdmin && req.body.source === 'themealdb' ? 'themealdb' : 'manual', isAdmin ? 'approved' : 'pending', req.user.id]
     );
     await saveIngredients(client, result.rows[0].id, req.body.ingredients);
     return result.rows[0];
   });
+  await logActivity(req.user.id, `${isAdmin ? 'added' : 'suggested'} the recipe ${recipe.title}`);
   res.status(201).json({ recipe });
+});
+
+// Approves or rejects a suggested recipe. An approved recipe may be in plans, so it can no longer be rejected.
+router.patch('/:id/status', requireRole('admin'), checkId, async (req, res) => {
+  const { status } = req.body || {};
+  if (!['approved', 'rejected'].includes(status)) {
+    return res.status(400).json({ message: 'Status must be approved or rejected.' });
+  }
+  const result = await pool.query(
+    "UPDATE recipes SET status = $1 WHERE id = $2 AND status <> 'approved' RETURNING *",
+    [status, Number(req.params.id)]
+  );
+  if (result.rows.length === 0) {
+    return res.status(404).json({ message: 'This recipe is not waiting for approval.' });
+  }
+  await logActivity(req.user.id, `${status} the recipe ${result.rows[0].title}`);
+  res.json({ recipe: result.rows[0] });
+});
+
+router.put('/:id/save', requireRole('shopper'), checkId, async (req, res) => {
+  const result = await pool.query(
+    `INSERT INTO saved_recipes (user_id, recipe_id) SELECT $1, id FROM recipes WHERE id = $2 AND status = 'approved'
+     ON CONFLICT (user_id, recipe_id) DO UPDATE SET created_at = saved_recipes.created_at RETURNING recipe_id`,
+    [req.user.id, Number(req.params.id)]
+  );
+  if (result.rows.length === 0) {
+    return res.status(404).json({ message: 'Recipe not found.' });
+  }
+  res.json({ is_saved: true });
+});
+
+router.delete('/:id/save', requireRole('shopper'), checkId, async (req, res) => {
+  await pool.query('DELETE FROM saved_recipes WHERE user_id = $1 AND recipe_id = $2', [req.user.id, Number(req.params.id)]);
+  res.json({ is_saved: false });
 });
 
 router.put('/:id', requireRole('admin'), checkId, validateRecipe, async (req, res) => {
   const recipe = await saveRecipe(async (client) => {
     const result = await client.query(
       `UPDATE recipes SET title = $1, description = $2, category = $3, image_url = $4, cost_per_serving = $5,
-              meal_type = $6, cuisine = $7, prep_minutes = $8, servings = $9, instructions = $10
-       WHERE id = $11 RETURNING *`,
+              meal_type = $6, cuisine = $7, prep_minutes = $8, servings = $9, instructions = $10, equipment = $11
+       WHERE id = $12 RETURNING *`,
       [...recipeValues(req.body), Number(req.params.id)]
     );
     if (result.rows.length === 0) {

@@ -29,6 +29,8 @@ router.get('/search', async (req, res) => {
       title: m.strMeal,
       category: m.strCategory || '',
       description: (m.strInstructions || '').slice(0, 300),
+      instructions: (m.strInstructions || '').slice(0, 5000),
+      cuisine: m.strArea || '',
       image_url: m.strMealThumb || ''
     }));
     res.json({ meals });
