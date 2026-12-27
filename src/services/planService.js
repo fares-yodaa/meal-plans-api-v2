@@ -177,6 +177,34 @@ async function createPlan(userId, answers, { name, seed } = {}) {
   });
 }
 
+async function findReplacements(plan) {
+  const replacements = [];
+  if (!plan.substitutions || plan.substitutions.length === 0) {
+    return replacements;
+  }
+  const ingredients = await pool.query('SELECT id, name FROM ingredients');
+  const used = await pool.query(
+    `SELECT DISTINCT pm.recipe_id, ri.ingredient_id
+     FROM plan_meals pm
+     JOIN recipe_ingredients ri ON ri.recipe_id = pm.recipe_id
+     WHERE pm.plan_id = $1`,
+    [plan.id]
+  );
+  for (const [originalId, replacementId] of plan.substitutions) {
+    const original = ingredients.rows.find((item) => item.id === originalId);
+    const replacement = ingredients.rows.find((item) => item.id === replacementId);
+    if (!original || !replacement) {
+      continue;
+    }
+    for (const item of used.rows) {
+      if (item.ingredient_id === originalId) {
+        replacements.push({ recipe_id: item.recipe_id, original: original.name, replacement: replacement.name });
+      }
+    }
+  }
+  return replacements;
+}
+
 async function planDetails(plan) {
   const [meals, items, store] = await Promise.all([
     pool.query(
@@ -196,6 +224,7 @@ async function planDetails(plan) {
     supermarket: store.rows[0] || null,
     meals: meals.rows,
     shopping_items: items.rows,
+    replacements: await findReplacements(plan),
     total_cost: plan.shopping_total,
     remaining_budget: round(plan.budget - plan.shopping_total)
   };
