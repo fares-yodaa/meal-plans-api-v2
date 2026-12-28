@@ -36,11 +36,12 @@ async function tokenFor(email) {
   return jwt.sign({ id: result.rows[0].id }, process.env.JWT_SECRET);
 }
 
-async function request(method, url, { token, body } = {}) {
+// Sends JSON, or a file when `type` is given.
+async function request(method, url, { token, body, type = 'application/json' } = {}) {
   const response = await fetch(`http://127.0.0.1:${server.address().port}${url}`, {
     method,
-    headers: { 'Content-Type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }) },
-    body: body === undefined ? undefined : JSON.stringify(body)
+    headers: { 'Content-Type': type, ...(token && { Authorization: 'Bearer ' + token }) },
+    body: body === undefined || type !== 'application/json' ? body : JSON.stringify(body)
   });
   const isJson = (response.headers.get('content-type') || '').includes('json');
   return { status: response.status, headers: response.headers, body: isJson ? await response.json() : Buffer.from(await response.arrayBuffer()) };

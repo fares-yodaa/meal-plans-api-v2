@@ -1,9 +1,11 @@
+const crypto = require('crypto');
 const express = require('express');
 const pool = require('../db');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { checkIds, isText } = require('../validation');
 const { readAnswers } = require('../answers');
 const planService = require('../services/planService');
+const { savePreferences } = require('../services/preferences');
 const { streamPlanPdf } = require('../services/pdf');
 
 const router = express.Router();
@@ -111,7 +113,8 @@ async function changePlan(req, res, action) {
 
 router.get('/', async (req, res) => {
   const result = await pool.query(
-    `SELECT mp.id, mp.user_id, mp.name, mp.budget, mp.people, mp.source, mp.created_at, s.name AS supermarket_name,
+    `SELECT mp.id, mp.user_id, mp.name, mp.budget, mp.people, mp.source, mp.created_at, mp.several_supermarkets,
+            (mp.answers->>'days')::int AS days, s.name AS supermarket_name,
             COALESCE(mp.shopping_total, SUM(r.cost_per_serving * mp.people), 0) AS total_cost
      FROM meal_plans mp
      LEFT JOIN supermarkets s ON s.id = mp.supermarket_id
@@ -150,11 +153,7 @@ router.post('/generate', async (req, res) => {
   }
 
   const plan = await planService.createPlan(req.user.id, answers, { name: body.name?.trim() });
-  await pool.query(
-    `INSERT INTO shopper_preferences (user_id, answers) VALUES ($1, $2)
-     ON CONFLICT (user_id) DO UPDATE SET answers = $2, updated_at = CURRENT_TIMESTAMP`,
-    [req.user.id, answers]
-  );
+  await savePreferences(req.user.id, answers);
   res.status(201).json(await planService.planDetails(plan));
 });
 
@@ -238,7 +237,7 @@ router.post('/:id/meals', checkPlan, onlyManual, async (req, res) => {
   }
 
   await changePlan(req, res, async (client, plan) => {
-    const recipeResult = await client.query('SELECT * FROM recipes WHERE id = $1', [recipe_id]);
+    const recipeResult = await client.query("SELECT * FROM recipes WHERE id = $1 AND status = 'approved'", [recipe_id]);
     if (recipeResult.rows.length === 0) {
       return { status: 404, body: { message: 'Recipe not found.' } };
     }
@@ -316,7 +315,7 @@ router.get('/:id/compare', checkPlan, onlyGenerated, async (req, res) => {
 
 router.put('/:id/supermarket', checkPlan, onlyGenerated, async (req, res) => {
   const { supermarket_id } = req.body || {};
-  if (!validId(supermarket_id)) {
+  if (supermarket_id !== null && !validId(supermarket_id)) {
     return res.status(400).json({ message: 'Please choose a supermarket.' });
   }
   const plan = await planService.moveToStore(req.plan, supermarket_id);
@@ -331,6 +330,20 @@ router.post('/:id/regenerate', checkPlan, onlyGenerated, async (req, res) => {
 router.post('/:id/use-kitchen', checkPlan, onlyGenerated, async (req, res) => {
   const plan = await planService.takeKitchenFood(req.plan);
   res.json(await planService.planDetails(plan));
+});
+
+// Makes a secret link to the shopping list. Asking again gives the same link.
+router.post('/:id/share', checkPlan, onlyGenerated, async (req, res) => {
+  const result = await pool.query(
+    'UPDATE meal_plans SET share_token = COALESCE(share_token, $1) WHERE id = $2 RETURNING share_token',
+    [crypto.randomBytes(24).toString('base64url'), req.plan.id]
+  );
+  res.json(result.rows[0]);
+});
+
+router.delete('/:id/share', checkPlan, async (req, res) => {
+  await pool.query('UPDATE meal_plans SET share_token = NULL WHERE id = $1', [req.plan.id]);
+  res.json({ share_token: null });
 });
 
 router.get('/:id/pdf', checkPlan, onlyGenerated, async (req, res) => {

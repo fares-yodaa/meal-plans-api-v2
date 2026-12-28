@@ -1,7 +1,8 @@
-// Builds schema.sql from db/*.sql and scripts/seed-data.js. Run: npm run db:build
+// Builds schema.sql (new databases) and upgrade.sql (existing ones) from db/*.sql and scripts/seed-data.js.
+// Run: npm run db:build
 const fs = require('fs');
 const path = require('path');
-const { stores, ingredients, version1Recipes, newRecipes, kitchen } = require('./seed-data');
+const { stores, ingredients, version1Recipes, newRecipes, kitchen, nutrition, proteins, equipment } = require('./seed-data');
 
 const root = path.join(__dirname, '..');
 const read = (file) => fs.readFileSync(path.join(root, 'db', file), 'utf8').trim();
@@ -72,7 +73,27 @@ const recipeItems = [
 const recipeIngredientRows = recipeItems.flatMap(([title, items]) =>
   items.map(([key, quantity]) => `(${idOf('recipes', 'title', title)}, ${idOf('ingredients', 'name', ingredients[key][0])}, ${quantity})`));
 
+const proteinOf = (key) => Object.keys(proteins).find((protein) => proteins[protein].includes(key)) ?? null;
+// Nutrition is stored per unit (1 g, 1 ml or 1 piece), so it can be multiplied by the amounts in a recipe.
+const perUnit = (key) => nutrition[key].map((amount) => (ingredients[key][2] === 'pc' ? amount : amount / 100));
+
+const detailUpdates = [
+  `UPDATE ingredients SET protein = d.protein, kcal = d.kcal, protein_g = d.protein_g, carbs_g = d.carbs_g FROM (VALUES
+${Object.keys(ingredients).map((key) => row([ingredients[key][0], proteinOf(key), ...perUnit(key)])).join(',\n')}
+) AS d(name, protein, kcal, protein_g, carbs_g) WHERE ingredients.name = d.name;`,
+  ...Object.entries(equipment).map(([tool, titles]) =>
+    `UPDATE recipes SET equipment = array_append(equipment, '${tool}') WHERE title IN (${titles.map(sql).join(', ')});`)
+];
+
 const demoPlans = path.join(root, 'db', 'demo-plans.sql');
+
+// The tables and indexes that the upgrade adds are copied from tables.sql, so they are only written once.
+const addedByUpgrade = /^(CREATE TABLE (product_photos|saved_recipes|activity|app_settings)|INSERT INTO app_settings|CREATE INDEX (idx_shopping_items_supermarket|idx_activity_created))\b/;
+const newTables = read('tables.sql')
+  .split(/;\n+/)
+  .map((statement) => statement.replace(/^--.*\n/, '').replace(/;$/, ''))
+  .filter((statement) => addedByUpgrade.test(statement))
+  .map((statement) => statement + ';');
 
 const parts = [
   read('tables.sql'),
@@ -82,6 +103,7 @@ const parts = [
   insert('ingredients', ['name', 'category', 'unit', 'allergens', 'animal'], ingredientRows),
   ...substituteUpdates,
   insert('recipe_ingredients', ['recipe_id', 'ingredient_id', 'quantity'], recipeIngredientRows),
+  ...detailUpdates,
   read('version1-plans.sql'),
   insert('users', ['name', 'email', 'password_hash', 'role'], stores.map(([name, , , email]) => row([name + ' Manager', email, STORE_PASSWORD_HASH, 'supermarket']))),
   insert('supermarkets', ['owner_id', 'name', 'branch', 'city', 'status'], stores.map(([name, branch, city, email, status]) => `(${idOf('users', 'email', email)}, ${[name, branch, city, status].map(sql).join(', ')})`)),
@@ -91,4 +113,5 @@ const parts = [
 ];
 
 fs.writeFileSync(path.join(root, 'schema.sql'), parts.filter(Boolean).join('\n\n') + '\n');
+fs.writeFileSync(path.join(root, 'upgrade.sql'), ['BEGIN;', read('upgrade-tables.sql'), ...newTables, ...detailUpdates, 'COMMIT;'].join('\n\n') + '\n');
 console.log(`schema.sql: ${recipeItems.length} recipes, ${ingredientRows.length} ingredients, ${productRows.length} products, ${stores.length} supermarkets`);
