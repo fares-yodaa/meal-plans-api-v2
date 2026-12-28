@@ -1,13 +1,13 @@
 const pool = require('../db');
+const { getSettings } = require('./settings');
 
 const LOCK_ID = 7201;
 const LAST_DAY = "created_at > LOCALTIMESTAMP - INTERVAL '1 day'";
 
-function limits() {
-  return {
-    perUser: Number(process.env.AI_PLANS_PER_USER) || 5,
-    total: Number(process.env.AI_PLANS_PER_DAY) || 50
-  };
+// An admin sets the limits on the Settings page.
+async function limits(db = pool) {
+  const settings = await getSettings(db);
+  return { perUser: settings.ai_plans_per_user, total: settings.ai_plans_per_day };
 }
 
 async function countRequests(db, userId) {
@@ -19,7 +19,7 @@ async function countRequests(db, userId) {
 }
 
 async function remainingPlans(userId) {
-  const { perUser, total } = limits();
+  const { perUser, total } = await limits();
   const used = await countRequests(pool, userId);
   return Math.max(0, Math.min(perUser - used.mine, total - used.total));
 }
@@ -28,7 +28,7 @@ async function remainingPlans(userId) {
 async function reserveRequest(userId) {
   return pool.transaction(async (client) => {
     await client.query('SELECT pg_advisory_xact_lock($1)', [LOCK_ID]);
-    const { perUser, total } = limits();
+    const { perUser, total } = await limits(client);
     const used = await countRequests(client, userId);
     if (used.mine >= perUser || used.total >= total) {
       return null;
@@ -42,4 +42,4 @@ async function finishRequest(id, outcome) {
   await pool.query('UPDATE ai_requests SET outcome = $1 WHERE id = $2', [outcome, id]);
 }
 
-module.exports = { limits, remainingPlans, reserveRequest, finishRequest };
+module.exports = { remainingPlans, reserveRequest, finishRequest };

@@ -1,6 +1,8 @@
 const jwt = require('jsonwebtoken');
 const pool = require('../db');
 
+const SUSPENDED = 'This account is suspended. Please contact an admin.';
+
 async function requireAuth(req, res, next) {
   const header = req.headers.authorization || '';
   const parts = header.split(' ');
@@ -17,7 +19,7 @@ async function requireAuth(req, res, next) {
   }
 
   const result = await pool.query(
-    'SELECT id, name, email, role FROM users WHERE id = $1',
+    'SELECT id, name, email, role, status FROM users WHERE id = $1',
     [decoded.id]
   );
 
@@ -26,6 +28,9 @@ async function requireAuth(req, res, next) {
   }
 
   const user = result.rows[0];
+  if (user.status === 'suspended') {
+    return res.status(401).json({ message: SUSPENDED });
+  }
   req.user = { id: user.id, name: user.name, email: user.email, role: user.role };
   next();
 }
@@ -39,4 +44,4 @@ function requireRole(...roles) {
   };
 }
 
-module.exports = { requireAuth, requireRole };
+module.exports = { requireAuth, requireRole, SUSPENDED };

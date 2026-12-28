@@ -129,4 +129,38 @@ const newRecipes = [
 // Food the demo shopper already has at home
 const kitchen = [['rice_egyptian', 1500], ['lentils_red', 400], ['sunflower_oil', 900], ['onion', 500], ['garlic', 100]];
 
-module.exports = { stores, ingredients, version1Recipes, newRecipes, kitchen };
+// Approximate kcal, protein and carbohydrates: per 100 g or 100 ml, or per piece for ingredients counted in pieces.
+const nutrition = {
+  chicken_breast: [120, 22.5, 0], chicken_thigh: [180, 17, 0], beef_mince: [230, 18, 0], chicken_mince: [145, 18, 0], lamb: [230, 17, 0],
+  tuna: [190, 26, 0], eggs: [72, 6.3, 0.4], milk: [62, 3.2, 4.8], laban: [61, 3.5, 4.7], labneh: [155, 8, 5], white_cheese: [270, 18, 2],
+  halloumi: [320, 22, 2], butter: [717, 0.9, 0.1], jameed: [320, 45, 15], rice_basmati: [355, 8, 78], rice_egyptian: [358, 6.5, 79],
+  bulgur: [342, 12, 76], freekeh: [350, 13, 70], lentils_red: [358, 24, 63], lentils_brown: [352, 25, 63], chickpeas_can: [120, 6, 16],
+  fava_can: [90, 6, 13], pasta: [358, 13, 72], vermicelli: [358, 12, 73], flour: [364, 10, 76], oats: [380, 13, 67], arabic_bread: [275, 9, 56],
+  taboon: [265, 9, 54], shrak: [280, 9, 58], falafel_mix: [340, 18, 50], tahini: [595, 17, 21], olive_oil: [810, 0, 0], sunflower_oil: [810, 0, 0],
+  tomato: [18, 0.9, 3.9], cucumber: [15, 0.7, 3.6], onion: [40, 1.1, 9.3], potato: [77, 2, 17], garlic: [149, 6.4, 33], eggplant: [25, 1, 5.9],
+  cauliflower: [25, 1.9, 5], zucchini: [17, 1.2, 3.1], bell_pepper: [28, 1, 6], carrot: [41, 0.9, 9.6], green_beans: [31, 1.8, 7], okra: [33, 1.9, 7.5],
+  molokhia: [34, 4.6, 5.8], spinach: [23, 2.9, 3.6], cabbage: [25, 1.3, 5.8], mushrooms: [22, 3.1, 3.3], lettuce: [50, 4, 9], lemon: [29, 1.1, 9],
+  parsley: [20, 1.6, 3.5], mint: [15, 1, 2.6], banana: [89, 1.1, 23], tomato_paste: [82, 4.3, 19], zaatar: [320, 12, 35], sumac: [240, 5, 60],
+  baharat: [300, 11, 55], stock_cubes: [20, 1, 2], almonds: [580, 21, 22], pine_nuts: [673, 14, 13], honey: [304, 0.3, 82], basil: [7, 0.9, 0.8],
+  soy_sauce: [53, 8, 5]
+};
+
+// The kind of protein an ingredient counts as, for the "favourite protein" question
+const proteins = {
+  chicken: ['chicken_breast', 'chicken_thigh', 'chicken_mince'], beef: ['beef_mince'], lamb: ['lamb'], fish: ['tuna'], eggs: ['eggs']
+};
+
+// Kitchen equipment each recipe can be cooked with: any one is enough. Recipes in no list need no cooking.
+const equipment = {
+  stove: ['Mansaf', 'Maqluba', 'Mujadara', 'Falafel Plate', 'Chicken Shawarma Wrap', 'Lentil Soup', 'Shish Tawook', 'Shakshuka', 'Pasta Marinara',
+    'Grilled Chicken and Rice', 'Vegetable Stir Fry', 'Foul medames', 'Oats with banana & honey', 'Cheese & vegetable omelette', 'Grilled halloumi plate',
+    'Chicken shawarma bowls', 'Kousa mahshi', 'Freekeh soup with chicken', 'Chicken kabsa', 'Tuna tomato pasta', 'Fasolia with rice', 'Bamia with rice',
+    'Molokhia with chicken', 'Fattoush with grilled chicken', 'Tabbouleh & falafel plate', 'Mnazaleh with rice', 'Batata w bayd', 'Chickpea & potato stew',
+    'Chicken & mushroom pasta', 'Malfouf (cabbage rolls)', 'Vegetable rice with laban'],
+  oven: ['Falafel Plate', 'Shish Tawook', 'Kofta Bil Tahini', 'Musakhan', "Manakish za'atar", 'Kofta bil saniyeh', 'Fattoush with grilled chicken',
+    'Tabbouleh & falafel plate', 'Spinach fatayer', 'Sheikh al-mahshi'],
+  microwave: ['Foul medames', 'Oats with banana & honey'],
+  air_fryer: ['Falafel Plate', 'Chicken Shawarma Wrap', 'Grilled halloumi plate', 'Fattoush with grilled chicken', 'Tabbouleh & falafel plate']
+};
+
+module.exports = { stores, ingredients, version1Recipes, newRecipes, kitchen, nutrition, proteins, equipment };

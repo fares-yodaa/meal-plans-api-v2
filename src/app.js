@@ -13,6 +13,9 @@ const kitchenRoutes = require('./routes/kitchen');
 const preferenceRoutes = require('./routes/preferences');
 const spendingRoutes = require('./routes/spending');
 const aiRoutes = require('./routes/ai');
+const adminRoutes = require('./routes/admin');
+const sharedRoutes = require('./routes/shared');
+const productPhotoRoutes = require('./routes/productPhotos');
 
 const app = express();
 app.set('trust proxy', 1);
@@ -43,6 +46,9 @@ app.use('/api/kitchen', kitchenRoutes);
 app.use('/api/preferences', preferenceRoutes);
 app.use('/api/spending', spendingRoutes);
 app.use('/api/ai', aiRoutes);
+app.use('/api/admin', adminRoutes);
+app.use('/api/shared', sharedRoutes);
+app.use('/api/product-photos', productPhotoRoutes);
 
 app.use((req, res) => {
   res.status(404).json({ message: 'This address does not exist.' });
@@ -51,6 +57,9 @@ app.use((req, res) => {
 app.use((error, req, res, next) => {
   if (error.type === 'entity.parse.failed') {
     return res.status(400).json({ message: 'Invalid JSON in request body.' });
+  }
+  if (error.type === 'entity.too.large') {
+    return res.status(413).json({ message: 'This file is too large.' });
   }
   if (error.status && error.details) {
     return res.status(error.status).json({ message: error.message, ...error.details });

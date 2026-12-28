@@ -12,7 +12,7 @@ Choose one recipe for every entry in "meals_to_fill".
 - The shopper pays for whole packs. Recipes that share ingredients cost less together, because one pack covers several meals. Count the packs for the whole plan, with each meal's servings, and keep their total price within "budget_jod".
 - Do not need more packs of an ingredient than "packs_in_stock".
 - Use what is "already_at_home" first, because it is free.
-- Prefer the favourite cuisines when there are any, and balance meat, legumes and vegetables.
+- Prefer the favourite cuisines and proteins when there are any, and balance meat, legumes and vegetables.
 
 If you are told that a plan was rejected, fix that problem and return a complete plan again.
 
@@ -49,6 +49,7 @@ function buildRequest({ days, mealsPerDay, householdSize, leftovers, budget, ...
       title: recipe.title,
       meal_type: recipe.mealType,
       cuisine: recipe.cuisine,
+      proteins: recipe.proteins,
       minutes: recipe.prepMinutes,
       cost_for_household_jod: Number.isFinite(cost) ? cost : null,
       ingredients
@@ -72,7 +73,7 @@ function buildRequest({ days, mealsPerDay, householdSize, leftovers, budget, ...
     slots,
     recipes,
     question: {
-      household: { people: householdSize, budget_jod: budget, favourite_cuisines: catalogue.prefs.cuisines || [] },
+      household: { people: householdSize, budget_jod: budget, favourite_cuisines: catalogue.prefs.cuisines || [], favourite_proteins: catalogue.prefs.proteins || [] },
       meals_to_fill: toFill.map((slot) => ({ day: slot.day + 1, slot: slot.slot, servings: householdSize * (feedsNextLunch(slot) ? 2 : 1) })),
       recipes: recipeList,
       ingredients: ingredientList

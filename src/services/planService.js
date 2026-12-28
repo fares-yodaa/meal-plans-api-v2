@@ -4,6 +4,8 @@ const { generatePlan, recalculate, swapOptions, missingIngredients, poolFor, Pla
 const { planWithAi, AiPlanError } = require('./aiPlanner');
 const { isConfigured } = require('./aiModel');
 const { reserveRequest, finishRequest } = require('./aiLimit');
+const { getSettings } = require('./settings');
+const { logActivity } = require('./activity');
 
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const COPY_SUFFIX = ' (new)';
@@ -23,15 +25,19 @@ function planning(action) {
   }
 }
 
-// Loads recipes, ingredients and one store's products in the shape the planner uses.
+// Loads recipes, ingredients and products in the shape the planner uses.
+// The scope is one supermarket, every supermarket in a city, or every supermarket when both are null.
 // With a planId, the packs that plan already contains stay available even if they have sold out since.
-async function loadCatalogue(supermarketId, planId = null) {
+async function loadCatalogue({ supermarketId, city = null }, planId = null) {
   const [ingredients, recipes, recipeIngredients, products] = await Promise.all([
-    pool.query('SELECT id, name, category, unit, allergens, animal, substitute_id FROM ingredients'),
-    pool.query('SELECT id, title, category, meal_type, cuisine, prep_minutes, servings FROM recipes ORDER BY id'),
+    pool.query('SELECT id, name, category, unit, allergens, animal, protein, halal, kcal, protein_g, carbs_g, substitute_id FROM ingredients'),
+    pool.query(
+      `SELECT id, title, category, meal_type, cuisine, prep_minutes, servings, equipment FROM recipes
+       WHERE status = 'approved' ORDER BY id`
+    ),
     pool.query('SELECT recipe_id, ingredient_id, quantity FROM recipe_ingredients'),
     pool.query(
-      `SELECT p.id, p.ingredient_id, p.name, i.category, p.pack_label, p.pack_size, p.price,
+      `SELECT p.id, p.ingredient_id, p.name, i.category, p.pack_label, p.pack_size, p.price, p.supermarket_id, p.extra_allergens,
               GREATEST(p.stock, COALESCE(planned.packs, 0))::int AS stock
        FROM products p
        JOIN ingredients i ON i.id = p.ingredient_id
@@ -39,8 +45,9 @@ async function loadCatalogue(supermarketId, planId = null) {
        LEFT JOIN (
          SELECT product_id, SUM(packs) AS packs FROM shopping_items WHERE plan_id = $2 GROUP BY product_id
        ) planned ON planned.product_id = p.id
-       WHERE p.supermarket_id = $1`,
-      [supermarketId, planId]
+       WHERE ($1::int IS NULL OR p.supermarket_id = $1) AND ($3::text IS NULL OR LOWER(s.city) = LOWER($3))
+       ORDER BY p.id`,
+      [supermarketId, planId, city]
     )
   ]);
 
@@ -52,13 +59,28 @@ async function loadCatalogue(supermarketId, planId = null) {
     byRecipe.get(item.recipe_id).push({ ingredientId: item.ingredient_id, quantity: item.quantity });
   }
 
+  const ingredientsById = new Map(ingredients.rows.map((item) => [item.id, item]));
   return {
-    ingredients: ingredients.rows.map((i) => ({ id: i.id, name: i.name, baseUnit: i.unit, allergens: i.allergens, animal: i.animal, substituteId: i.substitute_id })),
+    ingredients: ingredients.rows.map((i) => ({ id: i.id, name: i.name, baseUnit: i.unit, allergens: i.allergens, animal: i.animal, halal: i.halal, substituteId: i.substitute_id })),
     recipes: recipes.rows
       .filter((r) => byRecipe.has(r.id))
-      .map((r) => ({ id: r.id, title: r.title, category: r.category, mealType: r.meal_type, cuisine: r.cuisine, prepMinutes: r.prep_minutes, servings: r.servings, ingredients: byRecipe.get(r.id) })),
-    products: products.rows.map((p) => ({ id: p.id, ingredientId: p.ingredient_id, name: p.name, category: p.category, packLabel: p.pack_label, packQty: p.pack_size, price: p.price, stock: p.stock }))
+      .map((r) => ({
+        id: r.id, title: r.title, category: r.category, mealType: r.meal_type, cuisine: r.cuisine, prepMinutes: r.prep_minutes, servings: r.servings,
+        equipment: r.equipment, ingredients: byRecipe.get(r.id), ...describeRecipe(byRecipe.get(r.id), r.servings, ingredientsById)
+      })),
+    products: products.rows.map((p) => ({ id: p.id, ingredientId: p.ingredient_id, name: p.name, category: p.category, packLabel: p.pack_label, packQty: p.pack_size, price: p.price, stock: p.stock, supermarketId: p.supermarket_id, extraAllergens: p.extra_allergens }))
   };
+}
+
+// Nutrition of one serving, and the kinds of protein in a recipe ("vegetarian" when it has no meat or fish).
+function describeRecipe(items, servings, ingredientsById) {
+  const perServing = (column) => items.reduce((sum, { ingredientId, quantity }) => sum + ingredientsById.get(ingredientId)[column] * quantity, 0) / servings;
+  const used = items.map((item) => ingredientsById.get(item.ingredientId));
+  const proteins = [...new Set(used.map((item) => item.protein).filter(Boolean))];
+  if (!used.some((item) => ['meat', 'fish'].includes(item.animal))) {
+    proteins.push('vegetarian');
+  }
+  return { proteins, nutrition: { kcal: perServing('kcal'), protein: perServing('protein_g'), carbs: perServing('carbs_g') } };
 }
 
 async function activeStore(id) {
@@ -67,6 +89,27 @@ async function activeStore(id) {
     throw new HttpError(400, 'Please choose an available supermarket.');
   }
   return result.rows[0];
+}
+
+// Which supermarkets a new plan buys from, and what to call them in messages.
+async function chooseScope({ supermarket_id: supermarketId, city = null }) {
+  if (supermarketId) {
+    const store = await activeStore(supermarketId);
+    return { supermarketId: store.id, name: store.name };
+  }
+  const open = await pool.query("SELECT 1 FROM supermarkets WHERE status = 'active' AND ($1::text IS NULL OR LOWER(city) = LOWER($1)) LIMIT 1", [city]);
+  if (open.rows.length === 0) {
+    throw new HttpError(400, `There are no supermarkets in ${city} yet. Please choose another city or a supermarket.`);
+  }
+  return { supermarketId: null, city, name: city ? `the supermarkets in ${city}` : 'our supermarkets' };
+}
+
+const scopeOf = (plan) => ({ supermarketId: plan.supermarket_id, city: plan.several_supermarkets ? plan.answers.city ?? null : null });
+
+function assertHasStore(plan) {
+  if (!plan.supermarket_id && !plan.several_supermarkets) {
+    throw new HttpError(422, 'The supermarket for this plan no longer exists. Please make a new plan.');
+  }
 }
 
 async function loadKitchen(userId) {
@@ -80,7 +123,9 @@ function plannerPrefs(answers) {
     diet: answers.diet,
     disliked: answers.disliked,
     maxPrepMinutes: answers.max_prep_minutes,
-    cuisines: answers.cuisines
+    cuisines: answers.cuisines,
+    proteins: answers.proteins,
+    equipment: answers.equipment
   };
 }
 
@@ -89,21 +134,22 @@ async function saveMealsAndItems(client, planId, meals, items, checkedProducts =
   await client.query('DELETE FROM shopping_items WHERE plan_id = $1', [planId]);
   for (const meal of meals) {
     await client.query(
-      'INSERT INTO plan_meals (plan_id, recipe_id, day_of_week, slot, servings, cost, is_leftover) VALUES ($1, $2, $3, $4, $5, $6, $7)',
-      [planId, meal.recipeId, DAYS[meal.day], meal.slot, meal.servings, meal.cost, meal.isLeftover]
+      'INSERT INTO plan_meals (plan_id, recipe_id, week, day_of_week, slot, servings, cost, is_leftover) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
+      [planId, meal.recipeId, Math.floor(meal.day / 7) + 1, DAYS[meal.day % 7], meal.slot, meal.servings, meal.cost, meal.isLeftover]
     );
   }
   for (const item of items) {
     await client.query(
-      `INSERT INTO shopping_items (plan_id, ingredient_id, product_id, product_name, category, pack_label, packs, unit_price, line_cost, checked)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-      [planId, item.ingredientId, item.productId, item.productName, item.category, item.packLabel, item.packs, item.unitPrice, item.lineCost, checkedProducts.has(item.productId)]
+      `INSERT INTO shopping_items (plan_id, ingredient_id, product_id, product_name, category, pack_label, packs, unit_price, line_cost, checked, supermarket_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+      [planId, item.ingredientId, item.productId, item.productName, item.category, item.packLabel, item.packs, item.unitPrice, item.lineCost, checkedProducts.has(item.productId), item.supermarketId]
     );
   }
 }
 
-function defaultName() {
-  return 'Week of ' + new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+function defaultName(days) {
+  const start = { 14: 'Two weeks from ', 28: 'Month from ' }[days] || 'Week of ';
+  return start + new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 }
 
 const FALLBACK_NOTES = {
@@ -119,7 +165,7 @@ async function chooseMeals(userId, request, plannerPlan, useAi) {
   if (!useAi) {
     return { plan: plannerPlan, source: 'planner', note: null };
   }
-  if (!isConfigured()) {
+  if (!isConfigured() || !(await getSettings()).ai_enabled) {
     return fallback('off');
   }
   const requestId = await reserveRequest(userId);
@@ -140,8 +186,8 @@ async function chooseMeals(userId, request, plannerPlan, useAi) {
 }
 
 async function createPlan(userId, answers, { name, seed } = {}) {
-  const store = await activeStore(answers.supermarket_id);
-  const catalogue = await loadCatalogue(store.id);
+  const scope = await chooseScope(answers);
+  const catalogue = await loadCatalogue(scope);
   const kitchen = answers.use_kitchen ? await loadKitchen(userId) : [];
   const request = {
     ...catalogue,
@@ -156,46 +202,85 @@ async function createPlan(userId, answers, { name, seed } = {}) {
 
   const plannerPlan = planning(() => generatePlan({ ...request, seed }));
   if (plannerPlan.status === 'over_budget') {
-    throw new HttpError(422, `The cheapest plan we can build at ${store.name} costs ${plannerPlan.total.toFixed(2)} JOD. Raise your budget to at least ${plannerPlan.minimumBudget} JOD, plan fewer meals or try another supermarket.`, {
+    throw new HttpError(422, `The cheapest plan we can build at ${scope.name} costs ${plannerPlan.total.toFixed(2)} JOD. Raise your budget to at least ${plannerPlan.minimumBudget} JOD, plan fewer meals or try another supermarket.`, {
       code: 'BUDGET_TOO_LOW',
       minimum_budget: plannerPlan.minimumBudget
     });
   }
   const { plan, source, note } = await chooseMeals(userId, request, plannerPlan, answers.use_ai);
 
-  return pool.transaction(async (client) => {
+  const saved = await pool.transaction(async (client) => {
     const result = await client.query(
-      `INSERT INTO meal_plans (user_id, name, budget, people, source, source_note, supermarket_id, answers, substitutions, kitchen, kitchen_used, kitchen_saving, shopping_total)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING *`,
+      `INSERT INTO meal_plans (user_id, name, budget, people, source, source_note, supermarket_id, answers, substitutions, kitchen, kitchen_used, kitchen_saving, shopping_total, several_supermarkets)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING *`,
       [
-        userId, (name || defaultName()).slice(0, MAX_NAME), answers.budget, answers.people, source, note, store.id, answers,
-        JSON.stringify(plan.subsMap), JSON.stringify(kitchen), JSON.stringify(plan.fromKitchen), plan.kitchenSaves, plan.total
+        userId, (name || defaultName(answers.days)).slice(0, MAX_NAME), answers.budget, answers.people, source, note, scope.supermarketId, answers,
+        JSON.stringify(plan.subsMap), JSON.stringify(kitchen), JSON.stringify(plan.fromKitchen), plan.kitchenSaves, plan.total, !scope.supermarketId
       ]
     );
     await saveMealsAndItems(client, result.rows[0].id, plan.meals, plan.shoppingList);
     return result.rows[0];
   });
+  await logActivity(userId, `made a ${answers.days}-day plan${source === 'ai' ? ' with AI' : ''} for ${scope.name}`);
+  return saved;
+}
+
+async function findReplacements(plan) {
+  const replacements = [];
+  if (!plan.substitutions || plan.substitutions.length === 0) {
+    return replacements;
+  }
+  const ingredients = await pool.query('SELECT id, name FROM ingredients');
+  const used = await pool.query(
+    `SELECT DISTINCT pm.recipe_id, ri.ingredient_id
+     FROM plan_meals pm
+     JOIN recipe_ingredients ri ON ri.recipe_id = pm.recipe_id
+     WHERE pm.plan_id = $1`,
+    [plan.id]
+  );
+  for (const [originalId, replacementId] of plan.substitutions) {
+    const original = ingredients.rows.find((item) => item.id === originalId);
+    const replacement = ingredients.rows.find((item) => item.id === replacementId);
+    if (!original || !replacement) {
+      continue;
+    }
+    for (const item of used.rows) {
+      if (item.ingredient_id === originalId) {
+        replacements.push({ recipe_id: item.recipe_id, original: original.name, replacement: replacement.name });
+      }
+    }
+  }
+  return replacements;
 }
 
 async function planDetails(plan) {
   const [meals, items, store] = await Promise.all([
     pool.query(
-      `SELECT pm.id, pm.plan_id, pm.recipe_id, pm.day_of_week, pm.slot, pm.servings, pm.cost, pm.is_leftover,
+      `SELECT pm.id, pm.plan_id, pm.recipe_id, pm.week, pm.day_of_week, pm.slot, pm.servings, pm.cost, pm.is_leftover,
               r.title, r.category, r.image_url, r.cost_per_serving, r.prep_minutes
        FROM plan_meals pm
        JOIN recipes r ON r.id = pm.recipe_id
        WHERE pm.plan_id = $1
-       ORDER BY array_position($2::varchar[], pm.day_of_week), array_position($3::varchar[], pm.slot), pm.id`,
+       ORDER BY pm.week, array_position($2::varchar[], pm.day_of_week), array_position($3::varchar[], pm.slot), pm.id`,
       [plan.id, DAYS, ['breakfast', 'lunch', 'dinner']]
     ),
-    pool.query('SELECT * FROM shopping_items WHERE plan_id = $1 ORDER BY category, product_name', [plan.id]),
-    pool.query('SELECT id, name, branch, city, status FROM supermarkets WHERE id = $1', [plan.supermarket_id])
+    pool.query(
+      `SELECT si.*, s.name AS supermarket_name, s.branch AS supermarket_branch, (EXTRACT(EPOCH FROM ph.updated_at) * 1000)::bigint::text AS photo_version
+       FROM shopping_items si
+       LEFT JOIN supermarkets s ON s.id = si.supermarket_id
+       LEFT JOIN product_photos ph ON ph.product_id = si.product_id
+       WHERE si.plan_id = $1
+       ORDER BY si.category, si.product_name, si.id`,
+      [plan.id]
+    ),
+    pool.query('SELECT id, name, branch, city, status, address, phone, opening_hours FROM supermarkets WHERE id = $1', [plan.supermarket_id])
   ]);
   return {
     plan,
     supermarket: store.rows[0] || null,
     meals: meals.rows,
     shopping_items: items.rows,
+    replacements: await findReplacements(plan),
     total_cost: plan.shopping_total,
     remaining_budget: round(plan.budget - plan.shopping_total)
   };
@@ -212,7 +297,7 @@ async function loadSavedPlan(plan) {
   const details = await planDetails(plan);
   return {
     details,
-    meals: details.meals.map((meal) => ({ id: meal.id, day: DAYS.indexOf(meal.day_of_week), slot: meal.slot, recipeId: meal.recipe_id, servings: meal.servings, isLeftover: meal.is_leftover })),
+    meals: details.meals.map((meal) => ({ id: meal.id, day: (meal.week - 1) * 7 + DAYS.indexOf(meal.day_of_week), slot: meal.slot, recipeId: meal.recipe_id, servings: meal.servings, isLeftover: meal.is_leftover })),
     settings: {
       prefs: plannerPrefs(plan.answers),
       householdSize: plan.people,
@@ -225,7 +310,7 @@ async function loadSavedPlan(plan) {
 async function loadForSwap(plan, mealId) {
   assertCanChange(plan);
   const saved = await loadSavedPlan(plan);
-  if (saved.details.supermarket?.status !== 'active') {
+  if (!plan.several_supermarkets && saved.details.supermarket?.status !== 'active') {
     throw new HttpError(422, 'The supermarket for this plan is not available right now, so meals cannot be swapped.');
   }
   const index = saved.meals.findIndex((meal) => meal.id === mealId);
@@ -235,7 +320,7 @@ async function loadForSwap(plan, mealId) {
   if (saved.meals[index].isLeftover) {
     throw new HttpError(400, 'Leftovers follow the dinner from the day before. Swap that dinner instead.');
   }
-  return { ...saved, index, catalogue: await loadCatalogue(plan.supermarket_id, plan.id) };
+  return { ...saved, index, catalogue: await loadCatalogue(scopeOf(plan), plan.id) };
 }
 
 async function getSwapOptions(plan, mealId) {
@@ -251,12 +336,14 @@ async function getSwapOptions(plan, mealId) {
   }));
 }
 
-async function saveRecalculated(plan, supermarketId, result, checkedProducts) {
+async function saveRecalculated(plan, scope, result, checkedProducts) {
+  const answers = scope.supermarketId ? plan.answers : { ...plan.answers, city: scope.city };
   return pool.transaction(async (client) => {
     const updated = await client.query(
-      `UPDATE meal_plans SET supermarket_id = $1, shopping_total = $2, substitutions = $3, kitchen_used = $4, kitchen_saving = $5
-       WHERE id = $6 AND kitchen_taken_at IS NULL RETURNING *`,
-      [supermarketId, result.total, JSON.stringify(result.subsMap), JSON.stringify(result.fromKitchen), result.kitchenSaves, plan.id]
+      `UPDATE meal_plans SET supermarket_id = $1, shopping_total = $2, substitutions = $3, kitchen_used = $4, kitchen_saving = $5,
+              several_supermarkets = $6, answers = $7
+       WHERE id = $8 AND kitchen_taken_at IS NULL RETURNING *`,
+      [scope.supermarketId, result.total, JSON.stringify(result.subsMap), JSON.stringify(result.fromKitchen), result.kitchenSaves, !scope.supermarketId, answers, plan.id]
     );
     if (updated.rows.length === 0) {
       throw new HttpError(409, 'This plan changed while you were editing it. Refresh the page and try again.');
@@ -289,12 +376,12 @@ async function swapMeal(plan, mealId, recipeId) {
   const result = planning(() => recalculate({ meals, ...catalogue, ...settings }));
   assertWithinBudget(result.total, plan.budget, 'This swap');
   const checked = new Set(details.shopping_items.filter((item) => item.checked).map((item) => item.product_id));
-  return saveRecalculated(plan, plan.supermarket_id, result, checked);
+  return saveRecalculated(plan, scopeOf(plan), result, checked);
 }
 
-// Prices the same meals at one store: { result } when it can supply them, { reason } when it cannot.
-async function priceAtStore(storeId, plan, { meals, settings }) {
-  const catalogue = await loadCatalogue(storeId, plan.id);
+// Prices the same meals in another scope: { result } when it can supply them, { reason } when it cannot.
+async function priceIn(scope, plan, { meals, settings }) {
+  const catalogue = await loadCatalogue(scope, plan.id);
   try {
     return { result: recalculate({ meals, ...catalogue, ...settings }) };
   } catch (error) {
@@ -310,14 +397,22 @@ async function priceAtStore(storeId, plan, { meals, settings }) {
   }
 }
 
+// "Several supermarkets" means the ones in the city this plan already shops in.
+const severalScope = (plan, details) => ({ supermarketId: null, city: plan.several_supermarkets ? plan.answers.city ?? null : details.supermarket?.city ?? null });
+
 async function compareStores(plan) {
   const saved = await loadSavedPlan(plan);
   const stores = await pool.query("SELECT id, name, branch, city FROM supermarkets WHERE status = 'active' ORDER BY name");
-  const options = await Promise.all(stores.rows.map(async (store) => {
-    const { result, reason } = await priceAtStore(store.id, plan, saved);
+  const several = severalScope(plan, saved.details);
+  const places = [
+    ...stores.rows.map((store) => ({ store, scope: { supermarketId: store.id }, isCurrent: store.id === plan.supermarket_id })),
+    { store: { id: null, name: 'Several supermarkets', branch: null, city: several.city }, scope: several, isCurrent: plan.several_supermarkets }
+  ];
+  const options = await Promise.all(places.map(async ({ store, scope, isCurrent }) => {
+    const { result, reason } = await priceIn(scope, plan, saved);
     return {
       ...store,
-      is_current: store.id === plan.supermarket_id,
+      is_current: isCurrent,
       total: result ? result.total : null,
       within_budget: Boolean(result) && result.total <= plan.budget,
       reason: reason || null
@@ -326,18 +421,21 @@ async function compareStores(plan) {
   return options.sort((a, b) => (a.total ?? Infinity) - (b.total ?? Infinity));
 }
 
+// Moves the plan to one supermarket, or to several when supermarketId is null.
 async function moveToStore(plan, supermarketId) {
   assertCanChange(plan);
-  const store = await activeStore(supermarketId);
-  if (store.id === plan.supermarket_id) {
-    throw new HttpError(400, `This plan already uses ${store.name}.`);
+  const saved = await loadSavedPlan(plan);
+  const name = supermarketId ? (await activeStore(supermarketId)).name : 'Several supermarkets';
+  if (supermarketId ? supermarketId === plan.supermarket_id : plan.several_supermarkets) {
+    throw new HttpError(400, `This plan already uses ${supermarketId ? name : 'several supermarkets'}.`);
   }
-  const { result, reason } = await priceAtStore(store.id, plan, await loadSavedPlan(plan));
+  const scope = supermarketId ? { supermarketId } : severalScope(plan, saved.details);
+  const { result, reason } = await priceIn(scope, plan, saved);
   if (!result) {
-    throw new HttpError(422, `${store.name} cannot supply this plan. ${reason}`);
+    throw new HttpError(422, `${name} cannot supply this plan. ${reason}`);
   }
-  assertWithinBudget(result.total, plan.budget, `Moving to ${store.name}`);
-  return saveRecalculated(plan, store.id, result);
+  assertWithinBudget(result.total, plan.budget, `Moving to ${supermarketId ? name : 'several supermarkets'}`);
+  return saveRecalculated(plan, scope, result);
 }
 
 // Takes the food this plan uses out of the shopper's kitchen. The row lock stops a double click taking it twice.
@@ -368,9 +466,7 @@ function copyName(name) {
 }
 
 async function regeneratePlan(plan) {
-  if (!plan.supermarket_id) {
-    throw new HttpError(422, 'The supermarket for this plan no longer exists. Please make a new plan.');
-  }
+  assertHasStore(plan);
   const answers = { ...plan.answers, budget: plan.budget, supermarket_id: plan.supermarket_id };
   return createPlan(plan.user_id, answers, { name: copyName(plan.name) });
 }

@@ -4,6 +4,9 @@ CREATE TABLE users (
   email VARCHAR(255) UNIQUE NOT NULL,
   password_hash TEXT NOT NULL,
   role VARCHAR(20) NOT NULL DEFAULT 'shopper' CHECK (role IN ('shopper', 'supermarket', 'admin')),
+  status VARCHAR(20) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
+  phone VARCHAR(30),
+  city VARCHAR(60),
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -13,7 +16,11 @@ CREATE TABLE supermarkets (
   name VARCHAR(80) NOT NULL,
   branch VARCHAR(80) NOT NULL,
   city VARCHAR(60) NOT NULL,
-  status VARCHAR(20) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'active', 'suspended')),
+  status VARCHAR(20) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'active', 'suspended', 'rejected')),
+  address VARCHAR(200),
+  phone VARCHAR(30),
+  opening_hours VARCHAR(100),
+  description VARCHAR(500),
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE (name, branch)
 );
@@ -25,6 +32,11 @@ CREATE TABLE ingredients (
   unit VARCHAR(3) NOT NULL CHECK (unit IN ('g', 'ml', 'pc')),
   allergens TEXT[] NOT NULL DEFAULT '{}',
   animal VARCHAR(10) NOT NULL DEFAULT 'none' CHECK (animal IN ('none', 'dairy', 'egg', 'meat', 'fish')),
+  protein VARCHAR(10) CHECK (protein IN ('chicken', 'beef', 'lamb', 'fish', 'eggs')),
+  halal BOOLEAN NOT NULL DEFAULT TRUE,
+  kcal NUMERIC(8,4) NOT NULL DEFAULT 0,
+  protein_g NUMERIC(8,4) NOT NULL DEFAULT 0,
+  carbs_g NUMERIC(8,4) NOT NULL DEFAULT 0,
   substitute_id INTEGER REFERENCES ingredients(id) ON DELETE SET NULL
 );
 
@@ -37,8 +49,17 @@ CREATE TABLE products (
   pack_size NUMERIC(10,2) NOT NULL CHECK (pack_size > 0),
   price NUMERIC(10,2) NOT NULL CHECK (price > 0),
   stock INTEGER NOT NULL DEFAULT 0 CHECK (stock >= 0),
+  description VARCHAR(500),
+  extra_allergens TEXT[] NOT NULL DEFAULT '{}',
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE (supermarket_id, name)
+);
+
+CREATE TABLE product_photos (
+  product_id INTEGER PRIMARY KEY REFERENCES products(id) ON DELETE CASCADE,
+  content_type VARCHAR(20) NOT NULL CHECK (content_type IN ('image/jpeg', 'image/png', 'image/webp')),
+  data BYTEA NOT NULL,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE recipes (
@@ -53,6 +74,10 @@ CREATE TABLE recipes (
   prep_minutes INTEGER NOT NULL DEFAULT 30 CHECK (prep_minutes BETWEEN 1 AND 600),
   servings INTEGER NOT NULL DEFAULT 4 CHECK (servings BETWEEN 1 AND 20),
   instructions TEXT,
+  equipment TEXT[] NOT NULL DEFAULT '{}',
+  source VARCHAR(10) NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'themealdb')),
+  status VARCHAR(10) NOT NULL DEFAULT 'approved' CHECK (status IN ('pending', 'approved', 'rejected')),
+  submitted_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -61,6 +86,13 @@ CREATE TABLE recipe_ingredients (
   ingredient_id INTEGER NOT NULL REFERENCES ingredients(id) ON DELETE RESTRICT,
   quantity NUMERIC(10,2) NOT NULL CHECK (quantity > 0),
   PRIMARY KEY (recipe_id, ingredient_id)
+);
+
+CREATE TABLE saved_recipes (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  recipe_id INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (user_id, recipe_id)
 );
 
 CREATE TABLE shopper_preferences (
@@ -85,6 +117,7 @@ CREATE TABLE meal_plans (
   source VARCHAR(10) NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'planner', 'ai')),
   source_note TEXT,
   supermarket_id INTEGER REFERENCES supermarkets(id) ON DELETE SET NULL,
+  several_supermarkets BOOLEAN NOT NULL DEFAULT FALSE,
   answers JSONB,
   substitutions JSONB NOT NULL DEFAULT '[]',
   kitchen JSONB NOT NULL DEFAULT '[]',
@@ -92,6 +125,7 @@ CREATE TABLE meal_plans (
   kitchen_saving NUMERIC(10,2) NOT NULL DEFAULT 0,
   kitchen_taken_at TIMESTAMP,
   shopping_total NUMERIC(10,2),
+  share_token VARCHAR(64) UNIQUE,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -99,13 +133,14 @@ CREATE TABLE plan_meals (
   id SERIAL PRIMARY KEY,
   plan_id INTEGER NOT NULL REFERENCES meal_plans(id) ON DELETE CASCADE,
   recipe_id INTEGER NOT NULL REFERENCES recipes(id) ON DELETE RESTRICT,
+  week INTEGER NOT NULL DEFAULT 1 CHECK (week BETWEEN 1 AND 4),
   day_of_week VARCHAR(10) NOT NULL CHECK (day_of_week IN ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday')),
   slot VARCHAR(10) CHECK (slot IN ('breakfast', 'lunch', 'dinner')),
   servings INTEGER,
   cost NUMERIC(10,2),
   is_leftover BOOLEAN NOT NULL DEFAULT FALSE,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE (plan_id, day_of_week, slot)
+  UNIQUE (plan_id, week, day_of_week, slot)
 );
 
 CREATE TABLE shopping_items (
@@ -113,6 +148,7 @@ CREATE TABLE shopping_items (
   plan_id INTEGER NOT NULL REFERENCES meal_plans(id) ON DELETE CASCADE,
   ingredient_id INTEGER REFERENCES ingredients(id) ON DELETE SET NULL,
   product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+  supermarket_id INTEGER REFERENCES supermarkets(id) ON DELETE SET NULL,
   product_name VARCHAR(120) NOT NULL,
   category VARCHAR(40) NOT NULL,
   pack_label VARCHAR(30) NOT NULL,
@@ -129,9 +165,29 @@ CREATE TABLE ai_requests (
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE activity (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  message VARCHAR(300) NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- One row with the choices an admin can change on the Settings page.
+CREATE TABLE app_settings (
+  id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  ai_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  ai_plans_per_user INTEGER NOT NULL DEFAULT 5 CHECK (ai_plans_per_user BETWEEN 1 AND 100),
+  ai_plans_per_day INTEGER NOT NULL DEFAULT 50 CHECK (ai_plans_per_day BETWEEN 1 AND 10000),
+  low_stock_level INTEGER NOT NULL DEFAULT 10 CHECK (low_stock_level BETWEEN 1 AND 1000),
+  approve_supermarkets BOOLEAN NOT NULL DEFAULT TRUE
+);
+INSERT INTO app_settings DEFAULT VALUES;
+
 CREATE INDEX idx_products_ingredient ON products (ingredient_id);
 CREATE INDEX idx_meal_plans_user ON meal_plans (user_id, created_at);
 CREATE INDEX idx_shopping_items_plan ON shopping_items (plan_id);
+CREATE INDEX idx_shopping_items_supermarket ON shopping_items (supermarket_id);
+CREATE INDEX idx_activity_created ON activity (created_at);
 CREATE INDEX idx_ai_requests_user ON ai_requests (user_id, created_at);
 
 INSERT INTO recipes (title, description, category, image_url, cost_per_serving) VALUES
@@ -705,6 +761,81 @@ INSERT INTO recipe_ingredients (recipe_id, ingredient_id, quantity) VALUES
 ((SELECT id FROM recipes WHERE title = 'Vegetable rice with laban'), (SELECT id FROM ingredients WHERE name = 'Yogurt (laban)'), 500),
 ((SELECT id FROM recipes WHERE title = 'Vegetable rice with laban'), (SELECT id FROM ingredients WHERE name = 'Seven spices'), 10);
 
+UPDATE ingredients SET protein = d.protein, kcal = d.kcal, protein_g = d.protein_g, carbs_g = d.carbs_g FROM (VALUES
+('Chicken breast', 'chicken', 1.2, 0.225, 0),
+('Chicken thighs', 'chicken', 1.8, 0.17, 0),
+('Minced beef', 'beef', 2.3, 0.18, 0),
+('Minced chicken', 'chicken', 1.45, 0.18, 0),
+('Lamb shoulder', 'lamb', 2.3, 0.17, 0),
+('Canned tuna', 'fish', 1.9, 0.26, 0),
+('Eggs', 'eggs', 72, 6.3, 0.4),
+('Fresh milk', NULL, 0.62, 0.032, 0.048),
+('Yogurt (laban)', NULL, 0.61, 0.035, 0.047),
+('Labneh', NULL, 1.55, 0.08, 0.05),
+('Akkawi cheese', NULL, 2.7, 0.18, 0.02),
+('Halloumi cheese', NULL, 3.2, 0.22, 0.02),
+('Butter', NULL, 7.17, 0.009000000000000001, 0.001),
+('Jameed', NULL, 3.2, 0.45, 0.15),
+('Basmati rice', NULL, 3.55, 0.08, 0.78),
+('Egyptian rice', NULL, 3.58, 0.065, 0.79),
+('Bulgur', NULL, 3.42, 0.12, 0.76),
+('Freekeh', NULL, 3.5, 0.13, 0.7),
+('Red lentils', NULL, 3.58, 0.24, 0.63),
+('Brown lentils', NULL, 3.52, 0.25, 0.63),
+('Canned chickpeas', NULL, 1.2, 0.06, 0.16),
+('Canned fava beans', NULL, 0.9, 0.06, 0.13),
+('Spaghetti', NULL, 3.58, 0.13, 0.72),
+('Vermicelli', NULL, 3.58, 0.12, 0.73),
+('Flour', NULL, 3.64, 0.1, 0.76),
+('Rolled oats', NULL, 3.8, 0.13, 0.67),
+('Arabic bread', NULL, 2.75, 0.09, 0.56),
+('Taboon bread', NULL, 2.65, 0.09, 0.54),
+('Shrak bread', NULL, 2.8, 0.09, 0.58),
+('Falafel mix', NULL, 3.4, 0.18, 0.5),
+('Tahini', NULL, 5.95, 0.17, 0.21),
+('Olive oil', NULL, 8.1, 0, 0),
+('Sunflower oil', NULL, 8.1, 0, 0),
+('Tomatoes', NULL, 0.18, 0.009000000000000001, 0.039),
+('Cucumbers', NULL, 0.15, 0.006999999999999999, 0.036000000000000004),
+('Onions', NULL, 0.4, 0.011000000000000001, 0.09300000000000001),
+('Potatoes', NULL, 0.77, 0.02, 0.17),
+('Garlic', NULL, 1.49, 0.064, 0.33),
+('Eggplant', NULL, 0.25, 0.01, 0.059000000000000004),
+('Cauliflower', NULL, 0.25, 0.019, 0.05),
+('Zucchini', NULL, 0.17, 0.012, 0.031),
+('Bell peppers', NULL, 0.28, 0.01, 0.06),
+('Carrots', NULL, 0.41, 0.009000000000000001, 0.096),
+('Green beans', NULL, 0.31, 0.018000000000000002, 0.07),
+('Frozen okra', NULL, 0.33, 0.019, 0.075),
+('Frozen molokhia', NULL, 0.34, 0.046, 0.057999999999999996),
+('Spinach', NULL, 0.23, 0.028999999999999998, 0.036000000000000004),
+('Cabbage', NULL, 0.25, 0.013000000000000001, 0.057999999999999996),
+('Mushrooms', NULL, 0.22, 0.031, 0.033),
+('Lettuce', NULL, 50, 4, 9),
+('Lemons', NULL, 0.29, 0.011000000000000001, 0.09),
+('Parsley', NULL, 20, 1.6, 3.5),
+('Mint', NULL, 15, 1, 2.6),
+('Bananas', NULL, 0.89, 0.011000000000000001, 0.23),
+('Tomato paste', NULL, 0.82, 0.043, 0.19),
+('Za''atar', NULL, 3.2, 0.12, 0.35),
+('Sumac', NULL, 2.4, 0.05, 0.6),
+('Seven spices', NULL, 3, 0.11, 0.55),
+('Chicken stock cubes', NULL, 20, 1, 2),
+('Almonds', NULL, 5.8, 0.21, 0.22),
+('Pine nuts', NULL, 6.73, 0.14, 0.13),
+('Honey', NULL, 3.04, 0.003, 0.82),
+('Basil', NULL, 7, 0.9, 0.8),
+('Soy sauce', NULL, 0.53, 0.08, 0.05)
+) AS d(name, protein, kcal, protein_g, carbs_g) WHERE ingredients.name = d.name;
+
+UPDATE recipes SET equipment = array_append(equipment, 'stove') WHERE title IN ('Mansaf', 'Maqluba', 'Mujadara', 'Falafel Plate', 'Chicken Shawarma Wrap', 'Lentil Soup', 'Shish Tawook', 'Shakshuka', 'Pasta Marinara', 'Grilled Chicken and Rice', 'Vegetable Stir Fry', 'Foul medames', 'Oats with banana & honey', 'Cheese & vegetable omelette', 'Grilled halloumi plate', 'Chicken shawarma bowls', 'Kousa mahshi', 'Freekeh soup with chicken', 'Chicken kabsa', 'Tuna tomato pasta', 'Fasolia with rice', 'Bamia with rice', 'Molokhia with chicken', 'Fattoush with grilled chicken', 'Tabbouleh & falafel plate', 'Mnazaleh with rice', 'Batata w bayd', 'Chickpea & potato stew', 'Chicken & mushroom pasta', 'Malfouf (cabbage rolls)', 'Vegetable rice with laban');
+
+UPDATE recipes SET equipment = array_append(equipment, 'oven') WHERE title IN ('Falafel Plate', 'Shish Tawook', 'Kofta Bil Tahini', 'Musakhan', 'Manakish za''atar', 'Kofta bil saniyeh', 'Fattoush with grilled chicken', 'Tabbouleh & falafel plate', 'Spinach fatayer', 'Sheikh al-mahshi');
+
+UPDATE recipes SET equipment = array_append(equipment, 'microwave') WHERE title IN ('Foul medames', 'Oats with banana & honey');
+
+UPDATE recipes SET equipment = array_append(equipment, 'air_fryer') WHERE title IN ('Falafel Plate', 'Chicken Shawarma Wrap', 'Grilled halloumi plate', 'Fattoush with grilled chicken', 'Tabbouleh & falafel plate');
+
 INSERT INTO users (name, email, password_hash, role) VALUES
 ('Admin', 'admin@mealplan.local', '$2b$10$O8IIByFtzEyWpDNB9uvn6eJeweTWFUth3tqdlkjYcVXvL017nQRQe', 'admin'),
 ('Shopper', 'shopper@mealplan.local', '$2b$10$WdWfpuctrr1Jhhi4BuA3WePOykk0FoqQoDTYAbHnPqxUjj6Y5qnqa', 'shopper')
@@ -1081,56 +1212,67 @@ INSERT INTO kitchen_items (user_id, ingredient_id, quantity) VALUES
 ((SELECT id FROM users WHERE email = 'shopper@mealplan.local'), (SELECT id FROM ingredients WHERE name = 'Garlic'), 100);
 
 WITH new_plan AS (
-  INSERT INTO meal_plans (user_id, name, budget, people, source, supermarket_id, answers, substitutions, kitchen, kitchen_used, kitchen_saving, shopping_total, created_at)
-  VALUES (2, 'Family week', 45, 4, 'planner', 1, '{"days":7,"diet":"none","budget":45,"people":4,"use_ai":false,"cuisines":["Jordanian","Levantine"],"disliked":[],"allergies":["nuts"],"leftovers":true,"use_kitchen":false,"meals_per_day":2,"supermarket_id":1,"max_prep_minutes":90}', '[[32,33],[1,2],[15,16],[18,17]]', '[]', '[]', 0, 44.7, LOCALTIMESTAMP - INTERVAL '6 weeks')
+  INSERT INTO meal_plans (user_id, name, budget, people, source, supermarket_id, answers, substitutions, kitchen, kitchen_used, kitchen_saving, shopping_total, several_supermarkets, created_at)
+  VALUES (2, 'Family week', 45, 4, 'planner', 1, '{"city":null,"days":7,"diet":"none","budget":45,"people":4,"use_ai":false,"cuisines":["Jordanian","Levantine"],"disliked":[],"proteins":["chicken"],"allergies":["nuts"],"equipment":["stove","oven"],"leftovers":true,"use_kitchen":false,"meals_per_day":2,"supermarket_id":1,"max_prep_minutes":90}', '[[32,33],[1,2],[15,16],[18,17]]', '[]', '[]', 0, 44.7, false, LOCALTIMESTAMP - INTERVAL '6 weeks')
   RETURNING id
 ), new_meals AS (
-  INSERT INTO plan_meals (plan_id, recipe_id, day_of_week, slot, servings, cost, is_leftover)
-  SELECT new_plan.id, m.* FROM new_plan, (VALUES (31, 'Monday', 'lunch', 4, 3.58, false), (34, 'Monday', 'dinner', 8, 3.87, false), (34, 'Tuesday', 'lunch', 4, 0, true), (40, 'Tuesday', 'dinner', 8, 4.29, false), (40, 'Wednesday', 'lunch', 4, 0, true), (33, 'Wednesday', 'dinner', 8, 3.78, false), (33, 'Thursday', 'lunch', 4, 0, true), (3, 'Thursday', 'dinner', 8, 4.03, false), (3, 'Friday', 'lunch', 4, 0, true), (32, 'Friday', 'dinner', 8, 6.13, false), (32, 'Saturday', 'lunch', 4, 0, true), (25, 'Saturday', 'dinner', 8, 4.63, false), (25, 'Sunday', 'lunch', 4, 0, true), (22, 'Sunday', 'dinner', 4, 3.79, false)) AS m
+  INSERT INTO plan_meals (plan_id, recipe_id, week, day_of_week, slot, servings, cost, is_leftover)
+  SELECT new_plan.id, m.* FROM new_plan, (VALUES (31, 1, 'Monday', 'lunch', 4, 3.58, false), (34, 1, 'Monday', 'dinner', 8, 3.87, false), (34, 1, 'Tuesday', 'lunch', 4, 0, true), (40, 1, 'Tuesday', 'dinner', 8, 4.29, false), (40, 1, 'Wednesday', 'lunch', 4, 0, true), (33, 1, 'Wednesday', 'dinner', 8, 3.78, false), (33, 1, 'Thursday', 'lunch', 4, 0, true), (3, 1, 'Thursday', 'dinner', 8, 4.03, false), (3, 1, 'Friday', 'lunch', 4, 0, true), (25, 1, 'Friday', 'dinner', 8, 4.63, false), (25, 1, 'Saturday', 'lunch', 4, 0, true), (32, 1, 'Saturday', 'dinner', 8, 6.13, false), (32, 1, 'Sunday', 'lunch', 4, 0, true), (22, 1, 'Sunday', 'dinner', 4, 3.79, false)) AS m
 )
-INSERT INTO shopping_items (plan_id, ingredient_id, product_id, product_name, category, pack_label, packs, unit_price, line_cost)
-SELECT new_plan.id, i.* FROM new_plan, (VALUES (9, 9, 'Plain yogurt laban', 'Dairy & eggs', '1 kg', 4, 1.15, 4.6), (13, 13, 'Unsalted butter', 'Dairy & eggs', '200 g', 1, 1.55, 1.55), (25, 25, 'All-purpose flour', 'Grains & bread', '1 kg', 1, 0.55, 0.55), (27, 27, 'Arabic bread (khubz)', 'Grains & bread', '1 kg bag', 1, 0.4, 0.4), (16, 16, 'Egyptian short-grain rice', 'Grains & bread', '1 kg', 3, 1.05, 3.15), (17, 17, 'Fine bulgur', 'Grains & bread', '1 kg', 1, 0.9, 0.9), (2, 2, 'Fresh chicken thighs', 'Meat & poultry', '1 kg', 3, 3.15, 9.45), (21, 21, 'Boiled chickpeas can', 'Pantry', '400 g', 2, 0.45, 0.9), (59, 59, 'Chicken stock cubes', 'Pantry', '8 cubes', 1, 0.75, 0.75), (30, 30, 'Falafel mix', 'Pantry', '400 g', 2, 1.05, 2.1), (33, 33, 'Sunflower oil', 'Pantry', '1.8 L', 1, 2.45, 2.45), (31, 31, 'Tahini', 'Pantry', '400 g', 1, 1.6, 1.6), (20, 20, 'Whole brown lentils', 'Pantry', '1 kg', 1, 1.25, 1.25), (58, 58, 'Seven spices (baharat)', 'Spices', '100 g', 1, 0.6, 0.6), (57, 57, 'Sumac', 'Spices', '100 g', 1, 0.7, 0.7), (42, 42, 'Bell peppers', 'Vegetables & fruit', '1 kg', 1, 1.15, 1.15), (43, 43, 'Carrots', 'Vegetables & fruit', '1 kg', 1, 0.5, 0.5), (35, 35, 'Cucumbers', 'Vegetables & fruit', '1 kg', 2, 0.55, 1.1), (39, 39, 'Eggplant', 'Vegetables & fruit', '1 kg', 2, 0.6, 1.2), (47, 47, 'Fresh spinach', 'Vegetables & fruit', '500 g', 3, 0.65, 1.95), (38, 38, 'Garlic', 'Vegetables & fruit', '250 g', 1, 0.55, 0.55), (51, 51, 'Lemons', 'Vegetables & fruit', '1 kg', 1, 0.9, 0.9), (53, 53, 'Mint bunch', 'Vegetables & fruit', '1 bunch', 3, 0.15, 0.45), (52, 52, 'Parsley bunch', 'Vegetables & fruit', '1 bunch', 7, 0.15, 1.05), (36, 36, 'Red onions', 'Vegetables & fruit', '1 kg', 3, 0.45, 1.35), (50, 50, 'Romaine lettuce', 'Vegetables & fruit', '1 head', 1, 0.4, 0.4), (34, 34, 'Tomatoes', 'Vegetables & fruit', '1 kg', 4, 0.6, 2.4), (41, 41, 'Zucchini (kousa)', 'Vegetables & fruit', '1 kg', 1, 0.75, 0.75)) AS i;
+INSERT INTO shopping_items (plan_id, ingredient_id, product_id, supermarket_id, product_name, category, pack_label, packs, unit_price, line_cost)
+SELECT new_plan.id, i.* FROM new_plan, (VALUES (9, 9, 1, 'Plain yogurt laban', 'Dairy & eggs', '1 kg', 4, 1.15, 4.6), (13, 13, 1, 'Unsalted butter', 'Dairy & eggs', '200 g', 1, 1.55, 1.55), (25, 25, 1, 'All-purpose flour', 'Grains & bread', '1 kg', 1, 0.55, 0.55), (27, 27, 1, 'Arabic bread (khubz)', 'Grains & bread', '1 kg bag', 1, 0.4, 0.4), (16, 16, 1, 'Egyptian short-grain rice', 'Grains & bread', '1 kg', 3, 1.05, 3.15), (17, 17, 1, 'Fine bulgur', 'Grains & bread', '1 kg', 1, 0.9, 0.9), (2, 2, 1, 'Fresh chicken thighs', 'Meat & poultry', '1 kg', 3, 3.15, 9.45), (21, 21, 1, 'Boiled chickpeas can', 'Pantry', '400 g', 2, 0.45, 0.9), (59, 59, 1, 'Chicken stock cubes', 'Pantry', '8 cubes', 1, 0.75, 0.75), (30, 30, 1, 'Falafel mix', 'Pantry', '400 g', 2, 1.05, 2.1), (33, 33, 1, 'Sunflower oil', 'Pantry', '1.8 L', 1, 2.45, 2.45), (31, 31, 1, 'Tahini', 'Pantry', '400 g', 1, 1.6, 1.6), (20, 20, 1, 'Whole brown lentils', 'Pantry', '1 kg', 1, 1.25, 1.25), (58, 58, 1, 'Seven spices (baharat)', 'Spices', '100 g', 1, 0.6, 0.6), (57, 57, 1, 'Sumac', 'Spices', '100 g', 1, 0.7, 0.7), (42, 42, 1, 'Bell peppers', 'Vegetables & fruit', '1 kg', 1, 1.15, 1.15), (43, 43, 1, 'Carrots', 'Vegetables & fruit', '1 kg', 1, 0.5, 0.5), (35, 35, 1, 'Cucumbers', 'Vegetables & fruit', '1 kg', 2, 0.55, 1.1), (39, 39, 1, 'Eggplant', 'Vegetables & fruit', '1 kg', 2, 0.6, 1.2), (47, 47, 1, 'Fresh spinach', 'Vegetables & fruit', '500 g', 3, 0.65, 1.95), (38, 38, 1, 'Garlic', 'Vegetables & fruit', '250 g', 1, 0.55, 0.55), (51, 51, 1, 'Lemons', 'Vegetables & fruit', '1 kg', 1, 0.9, 0.9), (53, 53, 1, 'Mint bunch', 'Vegetables & fruit', '1 bunch', 3, 0.15, 0.45), (52, 52, 1, 'Parsley bunch', 'Vegetables & fruit', '1 bunch', 7, 0.15, 1.05), (36, 36, 1, 'Red onions', 'Vegetables & fruit', '1 kg', 3, 0.45, 1.35), (50, 50, 1, 'Romaine lettuce', 'Vegetables & fruit', '1 head', 1, 0.4, 0.4), (34, 34, 1, 'Tomatoes', 'Vegetables & fruit', '1 kg', 4, 0.6, 2.4), (41, 41, 1, 'Zucchini (kousa)', 'Vegetables & fruit', '1 kg', 1, 0.75, 0.75)) AS i;
 
 WITH new_plan AS (
-  INSERT INTO meal_plans (user_id, name, budget, people, source, supermarket_id, answers, substitutions, kitchen, kitchen_used, kitchen_saving, shopping_total, created_at)
-  VALUES (2, 'Quick dinners', 30, 4, 'planner', 4, '{"days":7,"diet":"none","budget":30,"people":4,"use_ai":false,"cuisines":["Jordanian","Levantine"],"disliked":[],"allergies":["nuts"],"leftovers":true,"use_kitchen":false,"meals_per_day":1,"supermarket_id":4,"max_prep_minutes":45}', '[[12,11]]', '[]', '[]', 0, 26.65, LOCALTIMESTAMP - INTERVAL '4 weeks')
+  INSERT INTO meal_plans (user_id, name, budget, people, source, supermarket_id, answers, substitutions, kitchen, kitchen_used, kitchen_saving, shopping_total, several_supermarkets, created_at)
+  VALUES (2, 'Quick dinners', 30, 4, 'planner', 4, '{"city":null,"days":7,"diet":"none","budget":30,"people":4,"use_ai":false,"cuisines":["Jordanian","Levantine"],"disliked":[],"proteins":["chicken"],"allergies":["nuts"],"equipment":["stove","oven"],"leftovers":true,"use_kitchen":false,"meals_per_day":1,"supermarket_id":4,"max_prep_minutes":45}', '[[12,11]]', '[]', '[]', 0, 26.65, false, LOCALTIMESTAMP - INTERVAL '4 weeks')
   RETURNING id
 ), new_meals AS (
-  INSERT INTO plan_meals (plan_id, recipe_id, day_of_week, slot, servings, cost, is_leftover)
-  SELECT new_plan.id, m.* FROM new_plan, (VALUES (27, 'Monday', 'dinner', 4, 3.7, false), (40, 'Tuesday', 'dinner', 4, 2.3, false), (3, 'Wednesday', 'dinner', 4, 2.13, false), (36, 'Thursday', 'dinner', 4, 2.1, false), (13, 'Friday', 'dinner', 4, 1.69, false), (40, 'Saturday', 'dinner', 4, 2.3, false), (36, 'Sunday', 'dinner', 4, 2.1, false)) AS m
+  INSERT INTO plan_meals (plan_id, recipe_id, week, day_of_week, slot, servings, cost, is_leftover)
+  SELECT new_plan.id, m.* FROM new_plan, (VALUES (27, 1, 'Monday', 'dinner', 4, 3.7, false), (40, 1, 'Tuesday', 'dinner', 4, 2.3, false), (3, 1, 'Wednesday', 'dinner', 4, 2.13, false), (36, 1, 'Thursday', 'dinner', 4, 2.1, false), (13, 1, 'Friday', 'dinner', 4, 1.69, false), (40, 1, 'Saturday', 'dinner', 4, 2.3, false), (36, 1, 'Sunday', 'dinner', 4, 2.1, false)) AS m
 )
-INSERT INTO shopping_items (plan_id, ingredient_id, product_id, product_name, category, pack_label, packs, unit_price, line_cost)
-SELECT new_plan.id, i.* FROM new_plan, (VALUES (9, 198, 'Plain yogurt laban', 'Dairy & eggs', '1 kg', 2, 1, 2), (13, 201, 'Unsalted butter', 'Dairy & eggs', '200 g', 1, 1.4, 1.4), (15, 203, 'Basmati rice', 'Grains & bread', '1 kg', 1, 1.65, 1.65), (16, 204, 'Egyptian short-grain rice', 'Grains & bread', '1 kg', 2, 0.95, 1.9), (23, 211, 'Spaghetti No. 5', 'Grains & bread', '500 g', 2, 0.55, 1.1), (21, 209, 'Boiled chickpeas can', 'Pantry', '400 g', 4, 0.4, 1.6), (32, 220, 'Jordanian extra virgin olive oil', 'Pantry', '1 L', 1, 4.95, 4.95), (6, 195, 'Light tuna in oil', 'Pantry', '160 g', 3, 0.85, 2.55), (55, 242, 'Tomato paste', 'Pantry', '400 g', 1, 0.65, 0.65), (20, 208, 'Whole brown lentils', 'Pantry', '1 kg', 1, 1.2, 1.2), (58, 245, 'Seven spices (baharat)', 'Spices', '100 g', 1, 0.55, 0.55), (63, 250, 'Basil bunch', 'Vegetables & fruit', '1 bunch', 1, 0.35, 0.35), (42, 230, 'Bell peppers', 'Vegetables & fruit', '1 kg', 1, 1.15, 1.15), (43, 231, 'Carrots', 'Vegetables & fruit', '1 kg', 1, 0.45, 0.45), (35, 223, 'Cucumbers', 'Vegetables & fruit', '1 kg', 1, 0.5, 0.5), (38, 226, 'Garlic', 'Vegetables & fruit', '250 g', 1, 0.5, 0.5), (37, 225, 'Potatoes', 'Vegetables & fruit', '1 kg', 2, 0.5, 1), (36, 224, 'Red onions', 'Vegetables & fruit', '1 kg', 2, 0.4, 0.8), (34, 222, 'Tomatoes', 'Vegetables & fruit', '1 kg', 3, 0.55, 1.65), (41, 229, 'Zucchini (kousa)', 'Vegetables & fruit', '1 kg', 1, 0.7, 0.7)) AS i;
+INSERT INTO shopping_items (plan_id, ingredient_id, product_id, supermarket_id, product_name, category, pack_label, packs, unit_price, line_cost)
+SELECT new_plan.id, i.* FROM new_plan, (VALUES (9, 198, 4, 'Plain yogurt laban', 'Dairy & eggs', '1 kg', 2, 1, 2), (13, 201, 4, 'Unsalted butter', 'Dairy & eggs', '200 g', 1, 1.4, 1.4), (15, 203, 4, 'Basmati rice', 'Grains & bread', '1 kg', 1, 1.65, 1.65), (16, 204, 4, 'Egyptian short-grain rice', 'Grains & bread', '1 kg', 2, 0.95, 1.9), (23, 211, 4, 'Spaghetti No. 5', 'Grains & bread', '500 g', 2, 0.55, 1.1), (21, 209, 4, 'Boiled chickpeas can', 'Pantry', '400 g', 4, 0.4, 1.6), (32, 220, 4, 'Jordanian extra virgin olive oil', 'Pantry', '1 L', 1, 4.95, 4.95), (6, 195, 4, 'Light tuna in oil', 'Pantry', '160 g', 3, 0.85, 2.55), (55, 242, 4, 'Tomato paste', 'Pantry', '400 g', 1, 0.65, 0.65), (20, 208, 4, 'Whole brown lentils', 'Pantry', '1 kg', 1, 1.2, 1.2), (58, 245, 4, 'Seven spices (baharat)', 'Spices', '100 g', 1, 0.55, 0.55), (63, 250, 4, 'Basil bunch', 'Vegetables & fruit', '1 bunch', 1, 0.35, 0.35), (42, 230, 4, 'Bell peppers', 'Vegetables & fruit', '1 kg', 1, 1.15, 1.15), (43, 231, 4, 'Carrots', 'Vegetables & fruit', '1 kg', 1, 0.45, 0.45), (35, 223, 4, 'Cucumbers', 'Vegetables & fruit', '1 kg', 1, 0.5, 0.5), (38, 226, 4, 'Garlic', 'Vegetables & fruit', '250 g', 1, 0.5, 0.5), (37, 225, 4, 'Potatoes', 'Vegetables & fruit', '1 kg', 2, 0.5, 1), (36, 224, 4, 'Red onions', 'Vegetables & fruit', '1 kg', 2, 0.4, 0.8), (34, 222, 4, 'Tomatoes', 'Vegetables & fruit', '1 kg', 3, 0.55, 1.65), (41, 229, 4, 'Zucchini (kousa)', 'Vegetables & fruit', '1 kg', 1, 0.7, 0.7)) AS i;
 
 WITH new_plan AS (
-  INSERT INTO meal_plans (user_id, name, budget, people, source, supermarket_id, answers, substitutions, kitchen, kitchen_used, kitchen_saving, shopping_total, created_at)
-  VALUES (2, 'Week with guests', 70, 6, 'planner', 2, '{"days":7,"diet":"none","budget":70,"people":6,"use_ai":false,"cuisines":["Jordanian","Levantine"],"disliked":[],"allergies":["nuts"],"leftovers":true,"use_kitchen":false,"meals_per_day":2,"supermarket_id":2,"max_prep_minutes":90}', '[[5,2],[32,33],[1,2],[3,4],[18,17]]', '[]', '[]', 0, 61.6, LOCALTIMESTAMP - INTERVAL '2 weeks')
+  INSERT INTO meal_plans (user_id, name, budget, people, source, supermarket_id, answers, substitutions, kitchen, kitchen_used, kitchen_saving, shopping_total, several_supermarkets, created_at)
+  VALUES (2, 'Week with guests', 70, 6, 'planner', 2, '{"city":null,"days":7,"diet":"none","budget":70,"people":6,"use_ai":false,"cuisines":["Jordanian","Levantine"],"disliked":[],"proteins":["chicken"],"allergies":["nuts"],"equipment":["stove","oven"],"leftovers":true,"use_kitchen":false,"meals_per_day":2,"supermarket_id":2,"max_prep_minutes":90}', '[[1,2],[32,33],[18,17]]', '[]', '[]', 0, 61.9, false, LOCALTIMESTAMP - INTERVAL '2 weeks')
   RETURNING id
 ), new_meals AS (
-  INSERT INTO plan_meals (plan_id, recipe_id, day_of_week, slot, servings, cost, is_leftover)
-  SELECT new_plan.id, m.* FROM new_plan, (VALUES (28, 'Monday', 'lunch', 6, 5.67, false), (8, 'Monday', 'dinner', 12, 5.45, false), (8, 'Tuesday', 'lunch', 6, 0, true), (33, 'Tuesday', 'dinner', 12, 6.15, false), (33, 'Wednesday', 'lunch', 6, 0, true), (35, 'Wednesday', 'dinner', 12, 6.07, false), (35, 'Thursday', 'lunch', 6, 0, true), (4, 'Thursday', 'dinner', 12, 7.44, false), (4, 'Friday', 'lunch', 6, 0, true), (7, 'Friday', 'dinner', 12, 3.42, false), (7, 'Saturday', 'lunch', 6, 0, true), (25, 'Saturday', 'dinner', 12, 7.58, false), (25, 'Sunday', 'lunch', 6, 0, true), (29, 'Sunday', 'dinner', 6, 6.6, false)) AS m
+  INSERT INTO plan_meals (plan_id, recipe_id, week, day_of_week, slot, servings, cost, is_leftover)
+  SELECT new_plan.id, m.* FROM new_plan, (VALUES (31, 1, 'Monday', 'lunch', 6, 5.81, false), (8, 1, 'Monday', 'dinner', 12, 5.45, false), (8, 1, 'Tuesday', 'lunch', 6, 0, true), (33, 1, 'Tuesday', 'dinner', 12, 6.15, false), (33, 1, 'Wednesday', 'lunch', 6, 0, true), (35, 1, 'Wednesday', 'dinner', 12, 6.07, false), (35, 1, 'Thursday', 'lunch', 6, 0, true), (4, 1, 'Thursday', 'dinner', 12, 7.44, false), (4, 1, 'Friday', 'lunch', 6, 0, true), (25, 1, 'Friday', 'dinner', 12, 7.58, false), (25, 1, 'Saturday', 'lunch', 6, 0, true), (7, 1, 'Saturday', 'dinner', 12, 3.42, false), (7, 1, 'Sunday', 'lunch', 6, 0, true), (30, 1, 'Sunday', 'dinner', 6, 8.72, false)) AS m
 )
-INSERT INTO shopping_items (plan_id, ingredient_id, product_id, product_name, category, pack_label, packs, unit_price, line_cost)
-SELECT new_plan.id, i.* FROM new_plan, (VALUES (7, 71, 'Fresh eggs tray', 'Dairy & eggs', '30 pcs', 1, 3.4, 3.4), (13, 77, 'Unsalted butter', 'Dairy & eggs', '200 g', 1, 1.65, 1.65), (45, 107, 'Frozen baby okra', 'Frozen', '400 g', 3, 1, 3), (27, 90, 'Arabic bread (khubz)', 'Grains & bread', '1 kg bag', 4, 0.45, 1.8), (16, 79, 'Egyptian short-grain rice', 'Grains & bread', '1 kg', 3, 1.1, 3.3), (17, 80, 'Fine bulgur', 'Grains & bread', '1 kg', 1, 0.9, 0.9), (24, 87, 'Vermicelli (shairieh)', 'Grains & bread', '500 g', 1, 0.55, 0.55), (2, 66, 'Fresh chicken thighs', 'Meat & poultry', '1 kg', 3, 3.5, 10.5), (4, 68, 'Minced chicken', 'Meat & poultry', '500 g', 1, 2.85, 2.85), (21, 84, 'Boiled chickpeas can', 'Pantry', '400 g', 3, 0.5, 1.5), (59, 121, 'Chicken stock cubes', 'Pantry', '8 cubes', 1, 0.8, 0.8), (30, 92, 'Falafel mix', 'Pantry', '400 g', 3, 1.2, 3.6), (19, 82, 'Split red lentils', 'Pantry', '1 kg', 2, 1.25, 2.5), (33, 95, 'Sunflower oil', 'Pantry', '1.8 L', 1, 2.7, 2.7), (31, 93, 'Tahini', 'Pantry', '400 g', 1, 1.75, 1.75), (55, 117, 'Tomato paste', 'Pantry', '400 g', 1, 0.75, 0.75), (58, 120, 'Seven spices (baharat)', 'Spices', '100 g', 1, 0.65, 0.65), (57, 119, 'Sumac', 'Spices', '100 g', 1, 0.7, 0.7), (42, 104, 'Bell peppers', 'Vegetables & fruit', '1 kg', 1, 1.25, 1.25), (43, 105, 'Carrots', 'Vegetables & fruit', '1 kg', 1, 0.55, 0.55), (35, 97, 'Cucumbers', 'Vegetables & fruit', '1 kg', 3, 0.6, 1.8), (39, 101, 'Eggplant', 'Vegetables & fruit', '1 kg', 3, 0.65, 1.95), (38, 100, 'Garlic', 'Vegetables & fruit', '250 g', 1, 0.6, 0.6), (44, 106, 'Green beans', 'Vegetables & fruit', '1 kg', 2, 1.2, 2.4), (51, 113, 'Lemons', 'Vegetables & fruit', '1 kg', 1, 1, 1), (53, 115, 'Mint bunch', 'Vegetables & fruit', '1 bunch', 3, 0.15, 0.45), (52, 114, 'Parsley bunch', 'Vegetables & fruit', '1 bunch', 3, 0.15, 0.45), (37, 99, 'Potatoes', 'Vegetables & fruit', '1 kg', 3, 0.55, 1.65), (36, 98, 'Red onions', 'Vegetables & fruit', '1 kg', 3, 0.5, 1.5), (50, 112, 'Romaine lettuce', 'Vegetables & fruit', '1 head', 3, 0.4, 1.2), (34, 96, 'Tomatoes', 'Vegetables & fruit', '1 kg', 6, 0.65, 3.9)) AS i;
+INSERT INTO shopping_items (plan_id, ingredient_id, product_id, supermarket_id, product_name, category, pack_label, packs, unit_price, line_cost)
+SELECT new_plan.id, i.* FROM new_plan, (VALUES (7, 71, 2, 'Fresh eggs tray', 'Dairy & eggs', '30 pcs', 1, 3.4, 3.4), (13, 77, 2, 'Unsalted butter', 'Dairy & eggs', '200 g', 1, 1.65, 1.65), (46, 108, 2, 'Frozen chopped molokhia', 'Frozen', '400 g', 3, 1.05, 3.15), (27, 90, 2, 'Arabic bread (khubz)', 'Grains & bread', '1 kg bag', 5, 0.45, 2.25), (16, 79, 2, 'Egyptian short-grain rice', 'Grains & bread', '1 kg', 2, 1.1, 2.2), (17, 80, 2, 'Fine bulgur', 'Grains & bread', '1 kg', 1, 0.9, 0.9), (24, 87, 2, 'Vermicelli (shairieh)', 'Grains & bread', '500 g', 1, 0.55, 0.55), (2, 66, 2, 'Fresh chicken thighs', 'Meat & poultry', '1 kg', 4, 3.5, 14), (21, 84, 2, 'Boiled chickpeas can', 'Pantry', '400 g', 3, 0.5, 1.5), (59, 121, 2, 'Chicken stock cubes', 'Pantry', '8 cubes', 2, 0.8, 1.6), (30, 92, 2, 'Falafel mix', 'Pantry', '400 g', 3, 1.2, 3.6), (19, 82, 2, 'Split red lentils', 'Pantry', '1 kg', 2, 1.25, 2.5), (33, 95, 2, 'Sunflower oil', 'Pantry', '1.8 L', 1, 2.7, 2.7), (31, 93, 2, 'Tahini', 'Pantry', '400 g', 1, 1.75, 1.75), (58, 120, 2, 'Seven spices (baharat)', 'Spices', '100 g', 1, 0.65, 0.65), (57, 119, 2, 'Sumac', 'Spices', '100 g', 1, 0.7, 0.7), (42, 104, 2, 'Bell peppers', 'Vegetables & fruit', '1 kg', 1, 1.25, 1.25), (43, 105, 2, 'Carrots', 'Vegetables & fruit', '1 kg', 1, 0.55, 0.55), (35, 97, 2, 'Cucumbers', 'Vegetables & fruit', '1 kg', 4, 0.6, 2.4), (39, 101, 2, 'Eggplant', 'Vegetables & fruit', '1 kg', 3, 0.65, 1.95), (38, 100, 2, 'Garlic', 'Vegetables & fruit', '250 g', 1, 0.6, 0.6), (51, 113, 2, 'Lemons', 'Vegetables & fruit', '1 kg', 2, 1, 2), (53, 115, 2, 'Mint bunch', 'Vegetables & fruit', '1 bunch', 5, 0.15, 0.75), (52, 114, 2, 'Parsley bunch', 'Vegetables & fruit', '1 bunch', 5, 0.15, 0.75), (37, 99, 2, 'Potatoes', 'Vegetables & fruit', '1 kg', 3, 0.55, 1.65), (36, 98, 2, 'Red onions', 'Vegetables & fruit', '1 kg', 2, 0.5, 1), (50, 112, 2, 'Romaine lettuce', 'Vegetables & fruit', '1 head', 5, 0.4, 2), (34, 96, 2, 'Tomatoes', 'Vegetables & fruit', '1 kg', 6, 0.65, 3.9)) AS i;
 
 WITH new_plan AS (
-  INSERT INTO meal_plans (user_id, name, budget, people, source, supermarket_id, answers, substitutions, kitchen, kitchen_used, kitchen_saving, shopping_total, created_at)
-  VALUES (2, 'Low budget week', 35, 4, 'planner', 1, '{"days":7,"diet":"none","budget":35,"people":4,"use_ai":false,"cuisines":["Jordanian","Levantine"],"disliked":[],"allergies":["nuts"],"leftovers":true,"use_kitchen":true,"meals_per_day":2,"supermarket_id":1,"max_prep_minutes":90}', '[[32,33],[1,2],[15,16]]', '[{"quantity":1500,"ingredientId":16},{"quantity":400,"ingredientId":19},{"quantity":900,"ingredientId":33},{"quantity":500,"ingredientId":36},{"quantity":100,"ingredientId":38}]', '[{"name":"Garlic","unit":"g","quantity":100,"ingredientId":38},{"name":"Sunflower oil","unit":"ml","quantity":660,"ingredientId":33},{"name":"Red lentils","unit":"g","quantity":400,"ingredientId":19},{"name":"Onions","unit":"g","quantity":500,"ingredientId":36},{"name":"Egyptian rice","unit":"g","quantity":1500,"ingredientId":16}]', 4.05, 34.8, LOCALTIMESTAMP - INTERVAL '1 weeks')
+  INSERT INTO meal_plans (user_id, name, budget, people, source, supermarket_id, answers, substitutions, kitchen, kitchen_used, kitchen_saving, shopping_total, several_supermarkets, created_at)
+  VALUES (2, 'Low budget week', 35, 4, 'planner', 1, '{"city":null,"days":7,"diet":"none","budget":35,"people":4,"use_ai":false,"cuisines":["Jordanian","Levantine"],"disliked":[],"proteins":["chicken"],"allergies":["nuts"],"equipment":["stove","oven"],"leftovers":true,"use_kitchen":true,"meals_per_day":2,"supermarket_id":1,"max_prep_minutes":90}', '[[32,33],[1,2],[15,16]]', '[{"quantity":1500,"ingredientId":16},{"quantity":400,"ingredientId":19},{"quantity":900,"ingredientId":33},{"quantity":500,"ingredientId":36},{"quantity":100,"ingredientId":38}]', '[{"name":"Garlic","unit":"g","quantity":100,"ingredientId":38},{"name":"Sunflower oil","unit":"ml","quantity":660,"ingredientId":33},{"name":"Red lentils","unit":"g","quantity":400,"ingredientId":19},{"name":"Onions","unit":"g","quantity":500,"ingredientId":36},{"name":"Egyptian rice","unit":"g","quantity":1500,"ingredientId":16}]', 4.05, 34.8, false, LOCALTIMESTAMP - INTERVAL '1 weeks')
   RETURNING id
 ), new_meals AS (
-  INSERT INTO plan_meals (plan_id, recipe_id, day_of_week, slot, servings, cost, is_leftover)
-  SELECT new_plan.id, m.* FROM new_plan, (VALUES (6, 'Monday', 'lunch', 4, 2.93, false), (7, 'Monday', 'dinner', 8, 1.42, false), (7, 'Tuesday', 'lunch', 4, 0, true), (36, 'Tuesday', 'dinner', 8, 3.17, false), (36, 'Wednesday', 'lunch', 4, 0, true), (35, 'Wednesday', 'dinner', 8, 3.55, false), (35, 'Thursday', 'lunch', 4, 0, true), (34, 'Thursday', 'dinner', 8, 3.6, false), (34, 'Friday', 'lunch', 4, 0, true), (40, 'Friday', 'dinner', 8, 3.55, false), (40, 'Saturday', 'lunch', 4, 0, true), (33, 'Saturday', 'dinner', 8, 3.56, false), (33, 'Sunday', 'lunch', 4, 0, true), (22, 'Sunday', 'dinner', 4, 3.7, false)) AS m
+  INSERT INTO plan_meals (plan_id, recipe_id, week, day_of_week, slot, servings, cost, is_leftover)
+  SELECT new_plan.id, m.* FROM new_plan, (VALUES (6, 1, 'Monday', 'lunch', 4, 2.93, false), (7, 1, 'Monday', 'dinner', 8, 1.42, false), (7, 1, 'Tuesday', 'lunch', 4, 0, true), (36, 1, 'Tuesday', 'dinner', 8, 3.17, false), (36, 1, 'Wednesday', 'lunch', 4, 0, true), (35, 1, 'Wednesday', 'dinner', 8, 3.55, false), (35, 1, 'Thursday', 'lunch', 4, 0, true), (34, 1, 'Thursday', 'dinner', 8, 3.6, false), (34, 1, 'Friday', 'lunch', 4, 0, true), (40, 1, 'Friday', 'dinner', 8, 3.55, false), (40, 1, 'Saturday', 'lunch', 4, 0, true), (33, 1, 'Saturday', 'dinner', 8, 3.56, false), (33, 1, 'Sunday', 'lunch', 4, 0, true), (22, 1, 'Sunday', 'dinner', 4, 3.7, false)) AS m
 )
-INSERT INTO shopping_items (plan_id, ingredient_id, product_id, product_name, category, pack_label, packs, unit_price, line_cost)
-SELECT new_plan.id, i.* FROM new_plan, (VALUES (7, 7, 'Fresh eggs tray', 'Dairy & eggs', '30 pcs', 1, 3.15, 3.15), (9, 9, 'Plain yogurt laban', 'Dairy & eggs', '1 kg', 3, 1.15, 3.45), (13, 13, 'Unsalted butter', 'Dairy & eggs', '200 g', 1, 1.55, 1.55), (25, 25, 'All-purpose flour', 'Grains & bread', '1 kg', 1, 0.55, 0.55), (27, 27, 'Arabic bread (khubz)', 'Grains & bread', '1 kg bag', 2, 0.4, 0.8), (16, 16, 'Egyptian short-grain rice', 'Grains & bread', '1 kg', 2, 1.05, 2.1), (2, 2, 'Fresh chicken thighs', 'Meat & poultry', '1 kg', 2, 3.15, 6.3), (21, 21, 'Boiled chickpeas can', 'Pantry', '400 g', 6, 0.45, 2.7), (19, 19, 'Split red lentils', 'Pantry', '1 kg', 1, 1.2, 1.2), (58, 58, 'Seven spices (baharat)', 'Spices', '100 g', 1, 0.6, 0.6), (57, 57, 'Sumac', 'Spices', '100 g', 1, 0.7, 0.7), (42, 42, 'Bell peppers', 'Vegetables & fruit', '1 kg', 1, 1.15, 1.15), (43, 43, 'Carrots', 'Vegetables & fruit', '1 kg', 1, 0.5, 0.5), (35, 35, 'Cucumbers', 'Vegetables & fruit', '1 kg', 1, 0.55, 0.55), (39, 39, 'Eggplant', 'Vegetables & fruit', '1 kg', 2, 0.6, 1.2), (47, 47, 'Fresh spinach', 'Vegetables & fruit', '500 g', 3, 0.65, 1.95), (51, 51, 'Lemons', 'Vegetables & fruit', '1 kg', 1, 0.9, 0.9), (37, 37, 'Potatoes', 'Vegetables & fruit', '1 kg', 4, 0.5, 2), (36, 36, 'Red onions', 'Vegetables & fruit', '1 kg', 2, 0.45, 0.9), (34, 34, 'Tomatoes', 'Vegetables & fruit', '1 kg', 3, 0.6, 1.8), (41, 41, 'Zucchini (kousa)', 'Vegetables & fruit', '1 kg', 1, 0.75, 0.75)) AS i;
+INSERT INTO shopping_items (plan_id, ingredient_id, product_id, supermarket_id, product_name, category, pack_label, packs, unit_price, line_cost)
+SELECT new_plan.id, i.* FROM new_plan, (VALUES (7, 7, 1, 'Fresh eggs tray', 'Dairy & eggs', '30 pcs', 1, 3.15, 3.15), (9, 9, 1, 'Plain yogurt laban', 'Dairy & eggs', '1 kg', 3, 1.15, 3.45), (13, 13, 1, 'Unsalted butter', 'Dairy & eggs', '200 g', 1, 1.55, 1.55), (25, 25, 1, 'All-purpose flour', 'Grains & bread', '1 kg', 1, 0.55, 0.55), (27, 27, 1, 'Arabic bread (khubz)', 'Grains & bread', '1 kg bag', 2, 0.4, 0.8), (16, 16, 1, 'Egyptian short-grain rice', 'Grains & bread', '1 kg', 2, 1.05, 2.1), (2, 2, 1, 'Fresh chicken thighs', 'Meat & poultry', '1 kg', 2, 3.15, 6.3), (21, 21, 1, 'Boiled chickpeas can', 'Pantry', '400 g', 6, 0.45, 2.7), (19, 19, 1, 'Split red lentils', 'Pantry', '1 kg', 1, 1.2, 1.2), (58, 58, 1, 'Seven spices (baharat)', 'Spices', '100 g', 1, 0.6, 0.6), (57, 57, 1, 'Sumac', 'Spices', '100 g', 1, 0.7, 0.7), (42, 42, 1, 'Bell peppers', 'Vegetables & fruit', '1 kg', 1, 1.15, 1.15), (43, 43, 1, 'Carrots', 'Vegetables & fruit', '1 kg', 1, 0.5, 0.5), (35, 35, 1, 'Cucumbers', 'Vegetables & fruit', '1 kg', 1, 0.55, 0.55), (39, 39, 1, 'Eggplant', 'Vegetables & fruit', '1 kg', 2, 0.6, 1.2), (47, 47, 1, 'Fresh spinach', 'Vegetables & fruit', '500 g', 3, 0.65, 1.95), (51, 51, 1, 'Lemons', 'Vegetables & fruit', '1 kg', 1, 0.9, 0.9), (37, 37, 1, 'Potatoes', 'Vegetables & fruit', '1 kg', 4, 0.5, 2), (36, 36, 1, 'Red onions', 'Vegetables & fruit', '1 kg', 2, 0.45, 0.9), (34, 34, 1, 'Tomatoes', 'Vegetables & fruit', '1 kg', 3, 0.6, 1.8), (41, 41, 1, 'Zucchini (kousa)', 'Vegetables & fruit', '1 kg', 1, 0.75, 0.75)) AS i;
 
 WITH new_plan AS (
-  INSERT INTO meal_plans (user_id, name, budget, people, source, supermarket_id, answers, substitutions, kitchen, kitchen_used, kitchen_saving, shopping_total, created_at)
-  VALUES (2, 'This week', 50, 4, 'planner', 1, '{"days":7,"diet":"none","budget":50,"people":4,"use_ai":false,"cuisines":["Jordanian","Levantine"],"disliked":[],"allergies":["nuts"],"leftovers":true,"use_kitchen":false,"meals_per_day":3,"supermarket_id":1,"max_prep_minutes":90}', '[[32,33],[3,4],[15,16]]', '[]', '[]', 0, 45, LOCALTIMESTAMP - INTERVAL '0 weeks')
+  INSERT INTO meal_plans (user_id, name, budget, people, source, supermarket_id, answers, substitutions, kitchen, kitchen_used, kitchen_saving, shopping_total, several_supermarkets, created_at)
+  VALUES (2, 'Two weeks from several shops', 95, 4, 'planner', NULL, '{"city":"Amman","days":14,"diet":"none","budget":95,"people":4,"use_ai":false,"cuisines":["Jordanian","Levantine"],"disliked":[],"proteins":["chicken"],"allergies":["nuts"],"equipment":["stove","oven"],"leftovers":true,"use_kitchen":false,"meals_per_day":2,"supermarket_id":null,"max_prep_minutes":90}', '[[1,2]]', '[]', '[]', 0, 86.7, true, LOCALTIMESTAMP - INTERVAL '1 weeks')
   RETURNING id
 ), new_meals AS (
-  INSERT INTO plan_meals (plan_id, recipe_id, day_of_week, slot, servings, cost, is_leftover)
-  SELECT new_plan.id, m.* FROM new_plan, (VALUES (21, 'Monday', 'breakfast', 4, 2.54, false), (34, 'Monday', 'lunch', 4, 1.94, false), (7, 'Monday', 'dinner', 8, 2.12, false), (5, 'Tuesday', 'breakfast', 4, 1.84, false), (7, 'Tuesday', 'lunch', 4, 0, true), (35, 'Tuesday', 'dinner', 8, 3.71, false), (16, 'Wednesday', 'breakfast', 4, 1.33, false), (35, 'Wednesday', 'lunch', 4, 0, true), (13, 'Wednesday', 'dinner', 8, 3.2, false), (12, 'Thursday', 'breakfast', 4, 1.82, false), (13, 'Thursday', 'lunch', 4, 0, true), (8, 'Thursday', 'dinner', 8, 3.46, false), (17, 'Friday', 'breakfast', 4, 1.81, false), (8, 'Friday', 'lunch', 4, 0, true), (33, 'Friday', 'dinner', 8, 3.78, false), (20, 'Saturday', 'breakfast', 4, 1.13, false), (33, 'Saturday', 'lunch', 4, 0, true), (40, 'Saturday', 'dinner', 8, 4.29, false), (20, 'Sunday', 'breakfast', 4, 1.13, false), (40, 'Sunday', 'lunch', 4, 0, true), (34, 'Sunday', 'dinner', 4, 1.94, false)) AS m
+  INSERT INTO plan_meals (plan_id, recipe_id, week, day_of_week, slot, servings, cost, is_leftover)
+  SELECT new_plan.id, m.* FROM new_plan, (VALUES (30, 1, 'Monday', 'lunch', 4, 5.37, false), (35, 1, 'Monday', 'dinner', 8, 3.71, false), (35, 1, 'Tuesday', 'lunch', 4, 0, true), (3, 1, 'Tuesday', 'dinner', 8, 4.7, false), (3, 1, 'Wednesday', 'lunch', 4, 0, true), (25, 1, 'Wednesday', 'dinner', 8, 5.5, false), (25, 1, 'Thursday', 'lunch', 4, 0, true), (34, 1, 'Thursday', 'dinner', 8, 4.71, false), (34, 1, 'Friday', 'lunch', 4, 0, true), (40, 1, 'Friday', 'dinner', 8, 4.93, false), (40, 1, 'Saturday', 'lunch', 4, 0, true), (32, 1, 'Saturday', 'dinner', 8, 6.62, false), (32, 1, 'Sunday', 'lunch', 4, 0, true), (6, 1, 'Sunday', 'dinner', 8, 6.05, false), (6, 2, 'Monday', 'lunch', 4, 0, true), (4, 2, 'Monday', 'dinner', 8, 4.43, false), (4, 2, 'Tuesday', 'lunch', 4, 0, true), (31, 2, 'Tuesday', 'dinner', 8, 7.66, false), (31, 2, 'Wednesday', 'lunch', 4, 0, true), (33, 2, 'Wednesday', 'dinner', 8, 4.29, false), (33, 2, 'Thursday', 'lunch', 4, 0, true), (8, 2, 'Thursday', 'dinner', 8, 3.96, false), (8, 2, 'Friday', 'lunch', 4, 0, true), (9, 2, 'Friday', 'dinner', 8, 7.45, false), (9, 2, 'Saturday', 'lunch', 4, 0, true), (7, 2, 'Saturday', 'dinner', 8, 2.37, false), (7, 2, 'Sunday', 'lunch', 4, 0, true), (22, 2, 'Sunday', 'dinner', 4, 4.05, false)) AS m
 )
-INSERT INTO shopping_items (plan_id, ingredient_id, product_id, product_name, category, pack_label, packs, unit_price, line_cost)
-SELECT new_plan.id, i.* FROM new_plan, (VALUES (7, 7, 'Fresh eggs tray', 'Dairy & eggs', '30 pcs', 1, 3.15, 3.15), (12, 12, 'Halloumi cheese', 'Dairy & eggs', '250 g', 1, 2.05, 2.05), (10, 10, 'Labneh', 'Dairy & eggs', '500 g', 1, 1.65, 1.65), (9, 9, 'Plain yogurt laban', 'Dairy & eggs', '1 kg', 2, 1.15, 2.3), (13, 13, 'Unsalted butter', 'Dairy & eggs', '200 g', 1, 1.55, 1.55), (25, 25, 'All-purpose flour', 'Grains & bread', '1 kg', 2, 0.55, 1.1), (27, 27, 'Arabic bread (khubz)', 'Grains & bread', '1 kg bag', 4, 0.4, 1.6), (16, 16, 'Egyptian short-grain rice', 'Grains & bread', '1 kg', 2, 1.05, 2.1), (23, 23, 'Spaghetti No. 5', 'Grains & bread', '500 g', 2, 0.55, 1.1), (21, 21, 'Boiled chickpeas can', 'Pantry', '400 g', 4, 0.45, 1.8), (22, 22, 'Foul medames can', 'Pantry', '400 g', 2, 0.45, 0.9), (19, 19, 'Split red lentils', 'Pantry', '1 kg', 1, 1.2, 1.2), (33, 33, 'Sunflower oil', 'Pantry', '1.8 L', 1, 2.45, 2.45), (31, 31, 'Tahini', 'Pantry', '400 g', 1, 1.6, 1.6), (55, 55, 'Tomato paste', 'Pantry', '400 g', 1, 0.7, 0.7), (56, 56, 'Jordanian za''atar', 'Spices', '250 g', 1, 1.45, 1.45), (58, 58, 'Seven spices (baharat)', 'Spices', '100 g', 1, 0.6, 0.6), (57, 57, 'Sumac', 'Spices', '100 g', 1, 0.7, 0.7), (63, 63, 'Basil bunch', 'Vegetables & fruit', '1 bunch', 2, 0.35, 0.7), (42, 42, 'Bell peppers', 'Vegetables & fruit', '1 kg', 1, 1.15, 1.15), (43, 43, 'Carrots', 'Vegetables & fruit', '1 kg', 1, 0.5, 0.5), (35, 35, 'Cucumbers', 'Vegetables & fruit', '1 kg', 3, 0.55, 1.65), (39, 39, 'Eggplant', 'Vegetables & fruit', '1 kg', 2, 0.6, 1.2), (47, 47, 'Fresh spinach', 'Vegetables & fruit', '500 g', 3, 0.65, 1.95), (38, 38, 'Garlic', 'Vegetables & fruit', '250 g', 1, 0.55, 0.55), (51, 51, 'Lemons', 'Vegetables & fruit', '1 kg', 1, 0.9, 0.9), (53, 53, 'Mint bunch', 'Vegetables & fruit', '1 bunch', 2, 0.15, 0.3), (52, 52, 'Parsley bunch', 'Vegetables & fruit', '1 bunch', 3, 0.15, 0.45), (37, 37, 'Potatoes', 'Vegetables & fruit', '1 kg', 2, 0.5, 1), (36, 36, 'Red onions', 'Vegetables & fruit', '1 kg', 2, 0.45, 0.9), (50, 50, 'Romaine lettuce', 'Vegetables & fruit', '1 head', 2, 0.4, 0.8), (34, 34, 'Tomatoes', 'Vegetables & fruit', '1 kg', 7, 0.6, 4.2), (41, 41, 'Zucchini (kousa)', 'Vegetables & fruit', '1 kg', 1, 0.75, 0.75)) AS i;
+INSERT INTO shopping_items (plan_id, ingredient_id, product_id, supermarket_id, product_name, category, pack_label, packs, unit_price, line_cost)
+SELECT new_plan.id, i.* FROM new_plan, (VALUES (7, 7, 1, 'Fresh eggs tray', 'Dairy & eggs', '30 pcs', 1, 3.15, 3.15), (9, 9, 1, 'Plain yogurt laban', 'Dairy & eggs', '1 kg', 4, 1.15, 4.6), (13, 13, 1, 'Unsalted butter', 'Dairy & eggs', '200 g', 1, 1.55, 1.55), (46, 46, 1, 'Frozen chopped molokhia', 'Frozen', '400 g', 2, 1, 2), (25, 25, 1, 'All-purpose flour', 'Grains & bread', '1 kg', 1, 0.55, 0.55), (27, 27, 1, 'Arabic bread (khubz)', 'Grains & bread', '1 kg bag', 5, 0.4, 2), (15, 15, 1, 'Basmati rice', 'Grains & bread', '1 kg', 2, 1.7, 3.4), (16, 16, 1, 'Egyptian short-grain rice', 'Grains & bread', '1 kg', 3, 1.05, 3.15), (17, 143, 3, 'Fine bulgur', 'Grains & bread', '1 kg', 1, 0.85, 0.85), (18, 18, 1, 'Green freekeh', 'Grains & bread', '1 kg', 1, 2.35, 2.35), (24, 24, 1, 'Vermicelli (shairieh)', 'Grains & bread', '500 g', 1, 0.5, 0.5), (2, 2, 1, 'Fresh chicken thighs', 'Meat & poultry', '1 kg', 7, 3.15, 22.05), (21, 21, 1, 'Boiled chickpeas can', 'Pantry', '400 g', 2, 0.45, 0.9), (59, 59, 1, 'Chicken stock cubes', 'Pantry', '8 cubes', 1, 0.75, 0.75), (30, 30, 1, 'Falafel mix', 'Pantry', '400 g', 4, 1.05, 4.2), (32, 32, 1, 'Jordanian extra virgin olive oil', 'Pantry', '1 L', 1, 5.55, 5.55), (19, 19, 1, 'Split red lentils', 'Pantry', '1 kg', 1, 1.2, 1.2), (33, 33, 1, 'Sunflower oil', 'Pantry', '1.8 L', 1, 2.45, 2.45), (31, 31, 1, 'Tahini', 'Pantry', '400 g', 1, 1.6, 1.6), (55, 55, 1, 'Tomato paste', 'Pantry', '400 g', 1, 0.7, 0.7), (20, 20, 1, 'Whole brown lentils', 'Pantry', '1 kg', 1, 1.25, 1.25), (58, 58, 1, 'Seven spices (baharat)', 'Spices', '100 g', 2, 0.6, 1.2), (57, 57, 1, 'Sumac', 'Spices', '100 g', 1, 0.7, 0.7), (42, 42, 1, 'Bell peppers', 'Vegetables & fruit', '1 kg', 1, 1.15, 1.15), (43, 43, 1, 'Carrots', 'Vegetables & fruit', '1 kg', 1, 0.5, 0.5), (35, 35, 1, 'Cucumbers', 'Vegetables & fruit', '1 kg', 4, 0.55, 2.2), (39, 39, 1, 'Eggplant', 'Vegetables & fruit', '1 kg', 2, 0.6, 1.2), (47, 47, 1, 'Fresh spinach', 'Vegetables & fruit', '500 g', 3, 0.65, 1.95), (38, 38, 1, 'Garlic', 'Vegetables & fruit', '250 g', 1, 0.55, 0.55), (51, 51, 1, 'Lemons', 'Vegetables & fruit', '1 kg', 2, 0.9, 1.8), (53, 53, 1, 'Mint bunch', 'Vegetables & fruit', '1 bunch', 6, 0.15, 0.9), (52, 52, 1, 'Parsley bunch', 'Vegetables & fruit', '1 bunch', 10, 0.15, 1.5), (37, 37, 1, 'Potatoes', 'Vegetables & fruit', '1 kg', 2, 0.5, 1), (36, 36, 1, 'Red onions', 'Vegetables & fruit', '1 kg', 3, 0.45, 1.35), (50, 50, 1, 'Romaine lettuce', 'Vegetables & fruit', '1 head', 4, 0.4, 1.6), (34, 34, 1, 'Tomatoes', 'Vegetables & fruit', '1 kg', 6, 0.6, 3.6), (41, 41, 1, 'Zucchini (kousa)', 'Vegetables & fruit', '1 kg', 1, 0.75, 0.75)) AS i;
+
+WITH new_plan AS (
+  INSERT INTO meal_plans (user_id, name, budget, people, source, supermarket_id, answers, substitutions, kitchen, kitchen_used, kitchen_saving, shopping_total, several_supermarkets, created_at)
+  VALUES (2, 'This week', 50, 4, 'planner', 1, '{"city":null,"days":7,"diet":"none","budget":50,"people":4,"use_ai":false,"cuisines":["Jordanian","Levantine"],"disliked":[],"proteins":["chicken"],"allergies":["nuts"],"equipment":["stove","oven"],"leftovers":true,"use_kitchen":false,"meals_per_day":3,"supermarket_id":1,"max_prep_minutes":90}', '[[32,33],[12,11],[1,2]]', '[]', '[]', 0, 48.7, false, LOCALTIMESTAMP - INTERVAL '0 weeks')
+  RETURNING id
+), new_meals AS (
+  INSERT INTO plan_meals (plan_id, recipe_id, week, day_of_week, slot, servings, cost, is_leftover)
+  SELECT new_plan.id, m.* FROM new_plan, (VALUES (12, 1, 'Monday', 'breakfast', 4, 1.82, false), (32, 1, 'Monday', 'lunch', 4, 3.06, false), (7, 1, 'Monday', 'dinner', 8, 2.12, false), (21, 1, 'Tuesday', 'breakfast', 4, 1.77, false), (7, 1, 'Tuesday', 'lunch', 4, 0, true), (8, 1, 'Tuesday', 'dinner', 8, 3.46, false), (5, 1, 'Wednesday', 'breakfast', 4, 1.84, false), (8, 1, 'Wednesday', 'lunch', 4, 0, true), (13, 1, 'Wednesday', 'dinner', 8, 3.2, false), (20, 1, 'Thursday', 'breakfast', 4, 1.13, false), (13, 1, 'Thursday', 'lunch', 4, 0, true), (35, 1, 'Thursday', 'dinner', 8, 3.71, false), (16, 1, 'Friday', 'breakfast', 4, 1.33, false), (35, 1, 'Friday', 'lunch', 4, 0, true), (33, 1, 'Friday', 'dinner', 8, 3.78, false), (17, 1, 'Saturday', 'breakfast', 4, 1.81, false), (33, 1, 'Saturday', 'lunch', 4, 0, true), (3, 1, 'Saturday', 'dinner', 8, 4.03, false), (20, 1, 'Sunday', 'breakfast', 4, 1.13, false), (3, 1, 'Sunday', 'lunch', 4, 0, true), (9, 1, 'Sunday', 'dinner', 4, 3.73, false)) AS m
+)
+INSERT INTO shopping_items (plan_id, ingredient_id, product_id, supermarket_id, product_name, category, pack_label, packs, unit_price, line_cost)
+SELECT new_plan.id, i.* FROM new_plan, (VALUES (11, 11, 1, 'Akkawi white cheese', 'Dairy & eggs', '500 g', 1, 2.55, 2.55), (7, 7, 1, 'Fresh eggs tray', 'Dairy & eggs', '30 pcs', 1, 3.15, 3.15), (10, 10, 1, 'Labneh', 'Dairy & eggs', '500 g', 1, 1.65, 1.65), (9, 9, 1, 'Plain yogurt laban', 'Dairy & eggs', '1 kg', 2, 1.15, 2.3), (25, 25, 1, 'All-purpose flour', 'Grains & bread', '1 kg', 1, 0.55, 0.55), (27, 27, 1, 'Arabic bread (khubz)', 'Grains & bread', '1 kg bag', 4, 0.4, 1.6), (16, 16, 1, 'Egyptian short-grain rice', 'Grains & bread', '1 kg', 2, 1.05, 2.1), (17, 17, 1, 'Fine bulgur', 'Grains & bread', '1 kg', 1, 0.9, 0.9), (23, 23, 1, 'Spaghetti No. 5', 'Grains & bread', '500 g', 2, 0.55, 1.1), (2, 2, 1, 'Fresh chicken thighs', 'Meat & poultry', '1 kg', 1, 3.15, 3.15), (21, 21, 1, 'Boiled chickpeas can', 'Pantry', '400 g', 4, 0.45, 1.8), (30, 30, 1, 'Falafel mix', 'Pantry', '400 g', 1, 1.05, 1.05), (22, 22, 1, 'Foul medames can', 'Pantry', '400 g', 2, 0.45, 0.9), (19, 19, 1, 'Split red lentils', 'Pantry', '1 kg', 1, 1.2, 1.2), (33, 33, 1, 'Sunflower oil', 'Pantry', '1.8 L', 1, 2.45, 2.45), (31, 31, 1, 'Tahini', 'Pantry', '400 g', 1, 1.6, 1.6), (55, 55, 1, 'Tomato paste', 'Pantry', '400 g', 1, 0.7, 0.7), (20, 20, 1, 'Whole brown lentils', 'Pantry', '1 kg', 1, 1.25, 1.25), (56, 56, 1, 'Jordanian za''atar', 'Spices', '250 g', 1, 1.45, 1.45), (58, 58, 1, 'Seven spices (baharat)', 'Spices', '100 g', 1, 0.6, 0.6), (57, 57, 1, 'Sumac', 'Spices', '100 g', 1, 0.7, 0.7), (63, 63, 1, 'Basil bunch', 'Vegetables & fruit', '1 bunch', 2, 0.35, 0.7), (42, 42, 1, 'Bell peppers', 'Vegetables & fruit', '1 kg', 1, 1.15, 1.15), (43, 43, 1, 'Carrots', 'Vegetables & fruit', '1 kg', 1, 0.5, 0.5), (35, 35, 1, 'Cucumbers', 'Vegetables & fruit', '1 kg', 3, 0.55, 1.65), (39, 39, 1, 'Eggplant', 'Vegetables & fruit', '1 kg', 2, 0.6, 1.2), (38, 38, 1, 'Garlic', 'Vegetables & fruit', '250 g', 1, 0.55, 0.55), (51, 51, 1, 'Lemons', 'Vegetables & fruit', '1 kg', 1, 0.9, 0.9), (53, 53, 1, 'Mint bunch', 'Vegetables & fruit', '1 bunch', 3, 0.15, 0.45), (52, 52, 1, 'Parsley bunch', 'Vegetables & fruit', '1 bunch', 6, 0.15, 0.9), (37, 37, 1, 'Potatoes', 'Vegetables & fruit', '1 kg', 2, 0.5, 1), (36, 36, 1, 'Red onions', 'Vegetables & fruit', '1 kg', 3, 0.45, 1.35), (50, 50, 1, 'Romaine lettuce', 'Vegetables & fruit', '1 head', 2, 0.4, 0.8), (34, 34, 1, 'Tomatoes', 'Vegetables & fruit', '1 kg', 8, 0.6, 4.8)) AS i;
